@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EC PO check
 // @namespace    ec
-// @version      0.2.0
+// @version      0.2.1
 // @description  PO check button on the AroFlo calendar: reads the builder's PO against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts what it finds into Flag (costs money, needs you), Check (worth a look) and OK, each with the note and PO line it's based on. Dismiss, Sorting and Sorted per flag, shared across PC and phone. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running. Read only on AroFlo.
 // @match        https://office.aroflo.com/ims/Site/Calendar/*
 // @grant        GM_xmlhttpRequest
@@ -22,7 +22,7 @@
   // Live updates (23/10): Tampermonkey only checks for a new version every few hours. This checks the repo's latest commit every
   // 2 min (free when nothing's changed) and keeps the newest code here, so a push runs on the next page load. If the new code needs
   // a permission this install hasn't got, or this browser won't run it, the built in copy below runs like before.
-  const __ecName = "ec-po-check", __ecVer = "0.2.0", __ecHave = new Set(["// @connect api.anthropic.com", "// @connect api.github.com", "// @connect api.todoist.com", "// @connect raw.githubusercontent.com", "// @grant GM_getValue", "// @grant GM_setValue", "// @grant GM_xmlhttpRequest", "// @grant unsafeWindow", "// @match https://office.aroflo.com/ims/Site/Calendar/*", "// @run-at document-idle"]);
+  const __ecName = "ec-po-check", __ecVer = "0.2.1", __ecHave = new Set(["// @connect api.anthropic.com", "// @connect api.github.com", "// @connect api.todoist.com", "// @connect raw.githubusercontent.com", "// @grant GM_getValue", "// @grant GM_setValue", "// @grant GM_xmlhttpRequest", "// @grant unsafeWindow", "// @match https://office.aroflo.com/ims/Site/Calendar/*", "// @run-at document-idle"]);
   const __ecInfo0 = typeof GM_info != 'undefined' ? GM_info : null;
   const __ecSay = m => { try { console.log('[live update] ' + __ecName + ': ' + m); } catch (e) {} };
   const __ecCmp = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; } return 0; };
@@ -73,7 +73,7 @@
   }
   if (window.top === window.self) { __ecCheck(); setInterval(__ecCheck, 2 * 60e3 + 5000); }
   if (__ecLive()) return;
-  // ---------- the built in copy (src/ec-po-check.js at 0.2.0) ----------
+  // ---------- the built in copy (src/ec-po-check.js at 0.2.1) ----------
 (function () {
   'use strict';
 
@@ -103,7 +103,7 @@
   const W = !IN_HUB && typeof unsafeWindow != 'undefined' ? unsafeWindow : window;
   if (W.__ecPo || window.top !== window.self) return;
   W.__ecPo = 1;
-  const VER = '0.2.0';
+  const VER = '0.2.1';
 
   const ORANGE = '#e8731a', GREY = '#4a4541', RED = '#c8201e', AMBER = '#b86e00';
   const FU = '6hfHcM9Gf74fgcJw';          // Todoist: WRE follow ups
@@ -684,7 +684,8 @@ For every entry, quote the note's own words exactly as written (typos and all, u
 
   // The check itself. o: { mode: 'one' | 'two', model, poAs, maxTokens, effort, noSave, sync } (Settings when left out)
   async function runCheck(job, o) {
-    o = Object.assign({ mode: S().mode, model: MODELS[S().model] || MODELS.opus, poAs: S().poAs }, o || {});
+    const d0 = { mode: S().mode, model: MODELS[S().model] || MODELS.opus, poAs: S().poAs }; o = o || {};
+    Object.keys(o).forEach(k => { if (o[k] !== undefined) d0[k] = o[k]; }); o = d0;
     const inp = inputOf(job);
     const ctx = job.ctx !== undefined ? job.ctx : null;
     const t0 = Date.now(); const meta = { mode: o.mode, model: o.model, poAs: o.poAs, steps: [] };
@@ -1178,7 +1179,8 @@ ${f.extra ? `<div class="sub">For a revised PO: ${esc(f.extra)}</div>` : ''}${ta
     const pool = async (list, n, fn) => { const out = new Array(list.length); let i = 0;
       await Promise.all([...Array(Math.min(n, list.length))].map(async () => { while (i < list.length) { const k = i++; try { out[k] = await fn(list[k], k); } catch (e) { out[k] = { err: String(e.message || e) }; } } })); return out; };
 
-    // Every task (AroFlo's own task API, newest pages first is not promised so all pages are read): JN -> id, code, status
+    // Every task (AroFlo's own task API, newest first, about 40 pages): JN -> id, code, status. The list has no invoiced
+    // flag, so each job's own task is read for that.
     let IDX = null, idxAt = 0;
     async function taskIndex(force) {
       if (IDX && !force && Date.now() - idxAt < 20 * 60e3) return IDX;
@@ -1188,14 +1190,14 @@ ${f.extra ? `<div class="sub">For a revised PO: ${esc(f.extra)}</div>` : ''}${ta
       for (let p = 2; p <= pages; p += 6) (await Promise.all([...Array(6)].map((_, k) => p + k <= pages ? api('/tasks?limit=100&page=' + (p + k)).catch(() => null) : null))).forEach(take);
       IDX = map; idxAt = Date.now(); return map;
     }
-    // One job's task without reading every page: the cache, else the newest pages (the API lists oldest first), else all
+    // One job's task without reading every page: the cache, else the first pages (the API lists newest first), else all
     async function taskOf(jn) {
       jn = String(jn);
       if (IDX && IDX.has(jn) && Date.now() - idxAt < 20 * 60e3) return IDX.get(jn);
       const first = await api('/tasks?limit=100&page=1'); const pages = Math.min((first.page && first.page.count) || 1, 120);
       const map = IDX || new Map();
       const take = j => (j && j.items || []).forEach(t => { const n = String(t.jobNumber || ''); if (n) map.set(n, { jn: n, id: t.id, code: codeOf(t._links && t._links.office), status: String(t.status || ''), invoiced: !!t.invoiced, name: clean(t.name), cust: clean(t.customerOrderNumber), client: clean(t.client && t.client.name) }); });
-      take(first); (await Promise.all([0, 1, 2, 3].map(k => pages - k > 1 ? api('/tasks?limit=100&page=' + (pages - k)).catch(() => null) : null))).forEach(take);
+      take(first); if (!map.has(jn)) (await Promise.all([2, 3, 4, 5].map(k => k <= pages ? api('/tasks?limit=100&page=' + k).catch(() => null) : null))).forEach(take);
       if (!IDX) { IDX = map; idxAt = 0; }
       return map.get(jn) || (await taskIndex(true)).get(jn);
     }
@@ -1309,8 +1311,11 @@ ${f.extra ? `<div class="sub">For a revised PO: ${esc(f.extra)}</div>` : ''}${ta
     const STAT = { NOT_STARTED: 'Not started', IN_PROGRESS: 'In progress', COMPLETED: 'Completed', ARCHIVED: 'Archived', QUOTE: 'Quote', CANCELLED: 'Cancelled', ON_HOLD: 'On hold' };
     const statWord = t => STAT[t.status] || clean(String(t.status || '?').replace(/_/g, ' ').toLowerCase()).replace(/^\w/, c => c.toUpperCase());
     async function jobData(jn) {
-      const t = await taskOf(jn);
-      if (!t) return { jn, missing: true };
+      const t0 = await taskOf(jn);
+      if (!t0) return { jn, missing: true };
+      // the task itself for the live status and the invoiced flag (the list has no invoiced flag)
+      const one = await api('/tasks/' + t0.id).catch(() => null);
+      const t = Object.assign({}, t0, one ? { status: String(one.status || t0.status), invoiced: !!one.invoiced } : {});
       const [pg, nts, docs, inv] = await Promise.all([taskPage(t.code), notesOf(t.code).catch(() => null), docPos(t.code), invoices()]);
       const bks = await bookings(pg.wrid);
       const text = pg.lines.join('\n') + '\n' + docs.join('\n') + '\n' + t.cust + ' ' + t.name;
@@ -1375,7 +1380,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       const jns = jnsOn(card); if (!jns.length) return { card: card.id, skip: 'no JN on the card' };
       const ds = await Promise.all(jns.map(j => jobData(j)));
       if (ds.every(d => d.missing)) return { card: card.id, jn: jns.join('/'), skip: 'not in AroFlo' };
-      const p = partsOf(ds); const key = jns.join('+'); const old = S[key];
+      const p = partsOf(ds); const key = jns.join('+'); const prev = S[key] || {}; const old = prev.f ? prev : null;
       const f = hash([p.st, p.bk, p.inv.join(','), p.pos.join(',')].join('|'));
       const L = String(card.description || '').split('\n');
       const head2 = headerFor(L[0], ds); const line = dataLine(p, ds);
@@ -1392,9 +1397,9 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       }
       // notes: new ones since the last run (first run: newer than the card's last change), oldest first
       const all = ds.flatMap(d => d.notes || []).sort((a, b) => a.ts - b.ts);
-      const since = old && old.nt ? old.nt : Date.parse(card.updated_at || card.added_at || 0) || 0;
+      const since = prev.nt ? prev.nt : Date.parse(card.updated_at || card.added_at || 0) || 0;
       const fresh = all.filter(n => n.ts > since);
-      const post = old && old.nt ? fresh : [];
+      const post = prev.nt ? fresh : [];
       // section and close rules
       const done = ds.filter(d => !d.missing);
       const invoiced = done.length && done.every(d => d.t.invoiced && /COMPLETED|ARCHIVED/.test(d.t.status));
@@ -1418,7 +1423,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
         try { const s = await story(card, ds, line, fresh.length); if (s) { plan.story = s.points; plan.cost = s.cost; newDesc = [head2, lineOut].concat(s.points.map(x => '- ' + x)).join('\n'); plan.changes.push('story rewritten (' + fresh.length + ' new note' + (fresh.length > 1 ? 's' : '') + ')'); } }
         catch (e) { plan.changes.push('story not rewritten: ' + String(e.message || e).slice(0, 80)); }
       }
-      const next = { f, st: p.st, bk: p.bk, i: p.inv.map(x => x.split(' ')[1]), p: p.pos, nt: all.length ? all[all.length - 1].ts : (old && old.nt) || 0 };
+      const next = { f, st: p.st, bk: p.bk, i: p.inv.map(x => x.split(' ')[1]), p: p.pos, nt: all.length ? all[all.length - 1].ts : prev.nt || 0 };
       plan.unchanged = !plan.changes.length;
       if (o.dry) { plan.dry = true; plan.next = next; return plan; }
       // write it
@@ -1502,7 +1507,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       try {
         if (!o.dry) { const k = await takeLock(); if (!k.ok) { out.skip = k.why; return out; } L = k.o; } else L = await readLock();
         const S = L.state || {};
-        const cards = await trackerCards();
+        let cards = await trackerCards();
         if (o.newOnly) {
           await taskIndex(true);
           out.newCards = await newCards(cards, S, o.dry).catch(e => { out.errors.push('new cards: ' + e.message); return []; });
@@ -1522,6 +1527,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
         }
         if (!o.only && !out.stopped) {
           out.newCards = await newCards(cards, S, o.dry).catch(e => { out.errors.push('new cards: ' + e.message); return []; });
+          if (out.newCards.length && !o.dry) cards = await trackerCards();
           if (o.phones !== false) {
             const idx = await taskIndex(); const open = cards.flatMap(c => jnsOn(c)).map(j => idx.get(j)).filter(t => t && /NOT_STARTED|IN_PROGRESS/.test(t.status));
             const c0 = env.get('cache', {}); const need = open.filter(t => !c0[t.jn] || c0[t.jn].code !== t.code || Date.now() - c0[t.jn].at > 6 * 3600e3);
@@ -1545,7 +1551,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
     let started = false;
     function start() {
       if (started) return; started = true;
-      const FULL = () => Math.max(5000, +env.get('fullMs', 60 * 60e3) || 60 * 60e3), NEWJ = () => Math.max(5000, +env.get('newMs', 15 * 60e3) || 15 * 60e3), REQ = 2 * 60e3;
+      const FULL = () => Math.max(5000, +env.get('fullMs', 60 * 60e3) || 60 * 60e3), NEWJ = () => Math.max(5000, +env.get('newMs', 15 * 60e3) || 15 * 60e3), REQ = Math.max(1000, +env.get('reqMs', 2 * 60e3) || 2 * 60e3);
       let lastReq = 0, booted = false;
       const tick = async () => {
         if (running || !env.on()) return;
@@ -1575,7 +1581,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
         } catch (e) { say('Problem: ' + String(e.message || e).slice(0, 160)); }
       };
       setTimeout(tick, +env.get('bootMs', 8000) || 8000);
-      setInterval(tick, 30000);
+      setInterval(tick, Math.max(1000, +env.get('tickMs', 30000) || 30000));
     }
 
     return { syncAll, syncJob, refreshCard, jobData, trackerCards, readLock, takeLock, freeLock, taskIndex, invoices, notesOf, jnsOn, start, partsOf, dataLine, headerFor, parseLock, lockText, myTurn,
