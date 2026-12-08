@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EC PO check
 // @namespace    ec
-// @version      0.2.5
+// @version      0.2.6
 // @description  PO check button on the AroFlo calendar: reads the builder's PO against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts what it finds into Flag (costs money, needs you), Check (worth a look) and OK, each with the note and PO line it's based on. Dismiss, Sorting and Sorted per flag, shared across PC and phone. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running. Read only on AroFlo.
 // @match        https://office.aroflo.com/ims/Site/Calendar/*
 // @grant        GM_xmlhttpRequest
@@ -43,7 +43,7 @@
   const W = !IN_HUB && typeof unsafeWindow != 'undefined' ? unsafeWindow : window;
   if (W.__ecPo || window.top !== window.self) return;
   W.__ecPo = 1;
-  const VER = '0.2.5';
+  const VER = '0.2.6';
   // bump PV only when the prompt or the check's input changes, so a script update doesn't mark every job as changed
   const PV = 'p2';
 
@@ -1230,7 +1230,17 @@ ${f.extra ? `<div class="sub">For a revised PO: ${esc(f.extra)}</div>` : ''}${ta
     const lockText = o => [o.head, 'lock: ' + (o.lock ? o.lock.dev + ' ' + o.lock.id + ' ' + o.lock.at : 'free'), 'last: ' + Object.keys(o.last).map(k => k + ' ' + (o.last[k] || 0)).join(' | '),
       'request: ' + (o.req ? o.req.at + ' ' + o.req.mode + ' ' + o.req.dev : '0'), 'done: ' + (o.done || ''), 'state: ' + JSON.stringify(o.state || {})].join('\n');
     async function readLock() { const t = await td('GET', 'tasks/' + LOCK_TASK); return parseLock(t && t.description); }
-    async function writeLock(o) { await td('POST', 'tasks/' + LOCK_TASK, { description: lockText(o) }); }
+    // Todoist takes about 16,000 characters in a description: if the state ever runs past 15,000, the jobs with the
+    // oldest notes go first (they just get a fresh reading next run)
+    async function writeLock(o) {
+      let t = lockText(o);
+      if (t.length > 15000 && o.state) {
+        const keys = Object.keys(o.state).sort((a, b) => (o.state[a].nt || 0) - (o.state[b].nt || 0));
+        while (t.length > 15000 && keys.length) { delete o.state[keys.shift()]; t = lockText(o); }
+        say('The sync state was too big for Todoist, dropped the oldest jobs from it');
+      }
+      await td('POST', 'tasks/' + LOCK_TASK, { description: t });
+    }
     // Take the lock: free, run out (15 min) or ours already. Wait a moment and read it back, so two devices can't both win.
     // the lock is held by this copy of the script, not just this device: two AroFlo tabs in one Chrome share a device id
     const ME = env.devId + '.' + Math.random().toString(36).slice(2, 6);
@@ -1340,7 +1350,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       const diffs = [];
       if (old) {
         if (old.st != p.st) diffs.push(p.st + ' (was ' + old.st + ')');
-        if (old.bk != p.bk) diffs.push(p.bk == 'none' ? 'no bookings left' : 'booked ' + p.bk);
+        if (old.bk != p.bk && old.bk != hash(p.bk)) diffs.push(p.bk == 'none' ? 'no bookings left' : 'booked ' + p.bk);
         const newInv = p.inv.filter(x => !(old.i || []).includes(x.split(' ')[1])); if (newInv.length) diffs.push(newInv.join(', '));
         const newPo = p.pos.filter(x => !(old.p || []).includes(x)); if (newPo.length) diffs.push('new PO ' + newPo.join(', ') + ' on the task');
       }
@@ -1349,6 +1359,11 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       const since = prev.nt ? prev.nt : Date.parse(card.updated_at || card.added_at || 0) || 0;
       const fresh = all.filter(n => n.ts > since);
       const post = prev.nt ? fresh : [];
+      // the story keeps its own mark (sn), so a rewrite that failed (the API down, say) is tried again next run;
+      // o.storyAll asks for one now from the latest notes (Claude's one-off catch up after the API limit, 8/12)
+      const storySince = prev.sn != null ? prev.sn : since;
+      const storyFresh = o.storyAll ? all.slice(-8) : all.filter(n => n.ts > storySince);
+      let storyOk = false;
       // section and close rules
       const done = ds.filter(d => !d.missing);
       const invoiced = done.length && done.every(d => d.t.invoiced && /COMPLETED|ARCHIVED/.test(d.t.status));
@@ -1369,11 +1384,16 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       const lineOut = lineChanged ? line : oldLine;
       let newDesc = [head2, lineOut].concat(rest).join('\n');
       if (lineChanged) plan.changes.push('AroFlo line: ' + line);
-      if (fresh.length && !close && o.story !== false) {
-        try { const s = await story(card, ds, line, fresh.length); if (s) { plan.story = s.points; plan.cost = s.cost; newDesc = [head2, lineOut].concat(s.points.map(x => '- ' + x)).join('\n'); plan.changes.push('story rewritten (' + fresh.length + ' new note' + (fresh.length > 1 ? 's' : '') + ')'); } }
+      if (storyFresh.length && !close && o.story !== false) {
+        try { const s = await story(card, ds, line, storyFresh.length); storyOk = true; if (s) { plan.story = s.points; plan.cost = s.cost; newDesc = [head2, lineOut].concat(s.points.map(x => '- ' + x)).join('\n'); plan.changes.push('story rewritten (' + storyFresh.length + ' new note' + (storyFresh.length > 1 ? 's' : '') + ')'); } }
         catch (e) { plan.changes.push('story not rewritten: ' + String(e.message || e).slice(0, 80)); }
-      }
-      const next = { f, st: p.st, bk: p.bk, i: p.inv.map(x => x.split(' ')[1]), p: p.pos, nt: all.length ? all[all.length - 1].ts : prev.nt || 0 };
+      } else storyOk = o.story !== false;
+      const latest = all.length ? all[all.length - 1].ts : 0;
+      // kept short, it all lives in one Todoist description: bookings as a hash, empty lists and a story mark that
+      // matches the notes mark left out
+      const next = { f, st: p.st, bk: hash(p.bk), nt: latest || prev.nt || 0 };
+      const inv = p.inv.map(x => x.split(' ')[1]); if (inv.length) next.i = inv; if (p.pos.length) next.p = p.pos;
+      const sn = storyOk ? (latest || storySince || 0) : storySince; if (sn !== next.nt) next.sn = sn;
       plan.unchanged = !plan.changes.length;
       if (o.dry) { plan.dry = true; plan.next = next; return plan; }
       // write it
@@ -1484,6 +1504,12 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
             (await pool(need, 4, t => taskPage(t.code).then(pg => { pages[t.jn] = pg; }))).forEach(() => {});
             out.phones = await phoneList(cards, pages, o.dry).catch(e => { out.errors.push('phone list: ' + e.message); return 0; });
           }
+        }
+        // a full run keeps state only for the cards still open (closed ones are done with)
+        if (!o.only && !out.stopped && !o.dry) {
+          const shut = new Set(out.plans.filter(p => p.changes && p.changes.some(c => /^close:/.test(c))).map(p => p.jn));
+          const keep = new Set(cards.map(c => jnsOn(c).join('+')).filter(k => k && !shut.has(k)));
+          Object.keys(S).forEach(k => { if (!keep.has(k)) delete S[k]; });
         }
         out.changed = out.plans.filter(p => !p.unchanged && !p.skip).length;
         out.sec = Math.round((Date.now() - t0) / 1000);
