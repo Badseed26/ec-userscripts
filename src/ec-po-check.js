@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EC PO check
 // @namespace    ec
-// @version      0.2.4
+// @version      0.2.5
 // @description  PO check button on the AroFlo calendar: reads the builder's PO against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts what it finds into Flag (costs money, needs you), Check (worth a look) and OK, each with the note and PO line it's based on. Dismiss, Sorting and Sorted per flag, shared across PC and phone. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running. Read only on AroFlo.
 // @match        https://office.aroflo.com/ims/Site/Calendar/*
 // @grant        GM_xmlhttpRequest
@@ -43,7 +43,7 @@
   const W = !IN_HUB && typeof unsafeWindow != 'undefined' ? unsafeWindow : window;
   if (W.__ecPo || window.top !== window.self) return;
   W.__ecPo = 1;
-  const VER = '0.2.4';
+  const VER = '0.2.5';
   // bump PV only when the prompt or the check's input changes, so a script update doesn't mark every job as changed
   const PV = 'p2';
 
@@ -1519,11 +1519,15 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
               env.put('lastFull', Date.now()); env.put('lastNew', Date.now()); return;
             }
           }
-          if (!booted || now - env.get('lastFull', 0) >= FULL() || now - env.get('lastNew', 0) >= NEWJ()) {
+          // a full run on start only where that's opening the app (the PC Hub, not inside the last 10 minutes); in Chrome and
+          // on the phone every AroFlo page load is a start, so there it waits for the hour like any other
+          const bootFull = !booted && env.dev === 'pc-hub' && now - env.get('lastFull', 0) >= 10 * 60e3;
+          booted = true;
+          if (bootFull || now - env.get('lastFull', 0) >= FULL() || now - env.get('lastNew', 0) >= NEWJ()) {
             o = o || await readLock();
             if (!myTurn(o)) { env.put('standby', { at: now, why: 'the ' + (Date.now() - (o.last['pc-hub'] || 0) <= ALIVE_MS ? 'PC Hub' : 'Chrome') + ' is running it' }); booted = true; return; }
             env.put('standby', null);
-            const full = !booted || now - env.get('lastFull', 0) >= FULL();
+            const full = bootFull || now - env.get('lastFull', 0) >= FULL();
             booted = true;
             const r = full ? await syncAll({}) : await syncAll({ newOnly: true });
             if (!r.skip) { if (full) env.put('lastFull', Date.now()); env.put('lastNew', Date.now()); }
