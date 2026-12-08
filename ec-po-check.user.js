@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EC PO check
 // @namespace    ec
-// @version      0.2.2
+// @version      0.2.3
 // @description  PO check button on the AroFlo calendar: reads the builder's PO against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts what it finds into Flag (costs money, needs you), Check (worth a look) and OK, each with the note and PO line it's based on. Dismiss, Sorting and Sorted per flag, shared across PC and phone. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running. Read only on AroFlo.
 // @match        https://office.aroflo.com/ims/Site/Calendar/*
 // @grant        GM_xmlhttpRequest
@@ -22,7 +22,7 @@
   // Live updates (23/10): Tampermonkey only checks for a new version every few hours. This checks the repo's latest commit every
   // 2 min (free when nothing's changed) and keeps the newest code here, so a push runs on the next page load. If the new code needs
   // a permission this install hasn't got, or this browser won't run it, the built in copy below runs like before.
-  const __ecName = "ec-po-check", __ecVer = "0.2.2", __ecHave = new Set(["// @connect api.anthropic.com", "// @connect api.github.com", "// @connect api.todoist.com", "// @connect raw.githubusercontent.com", "// @grant GM_getValue", "// @grant GM_setValue", "// @grant GM_xmlhttpRequest", "// @grant unsafeWindow", "// @match https://office.aroflo.com/ims/Site/Calendar/*", "// @run-at document-idle"]);
+  const __ecName = "ec-po-check", __ecVer = "0.2.3", __ecHave = new Set(["// @connect api.anthropic.com", "// @connect api.github.com", "// @connect api.todoist.com", "// @connect raw.githubusercontent.com", "// @grant GM_getValue", "// @grant GM_setValue", "// @grant GM_xmlhttpRequest", "// @grant unsafeWindow", "// @match https://office.aroflo.com/ims/Site/Calendar/*", "// @run-at document-idle"]);
   const __ecInfo0 = typeof GM_info != 'undefined' ? GM_info : null;
   const __ecSay = m => { try { console.log('[live update] ' + __ecName + ': ' + m); } catch (e) {} };
   const __ecCmp = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; } return 0; };
@@ -73,7 +73,7 @@
   }
   if (window.top === window.self) { __ecCheck(); setInterval(__ecCheck, 2 * 60e3 + 5000); }
   if (__ecLive()) return;
-  // ---------- the built in copy (src/ec-po-check.js at 0.2.2) ----------
+  // ---------- the built in copy (src/ec-po-check.js at 0.2.3) ----------
 (function () {
   'use strict';
 
@@ -103,7 +103,9 @@
   const W = !IN_HUB && typeof unsafeWindow != 'undefined' ? unsafeWindow : window;
   if (W.__ecPo || window.top !== window.self) return;
   W.__ecPo = 1;
-  const VER = '0.2.2';
+  const VER = '0.2.3';
+  // bump PV only when the prompt or the check's input changes, so a script update doesn't mark every job as changed
+  const PV = 'p2';
 
   const ORANGE = '#e8731a', GREY = '#4a4541', RED = '#c8201e', AMBER = '#b86e00';
   const FU = '6hfHcM9Gf74fgcJw';          // Todoist: WRE follow ups
@@ -113,7 +115,7 @@
   const MODELS = { haiku: 'claude-haiku-5-5', sonnet: 'claude-sonnet-5-5', opus: 'claude-opus-5-5' };
   // USD per MTok: input, output, 5 min cache write, cache read
   const AIPRICE = { 'claude-haiku-5-5': [0.1, 0.5, 0.125, 0.01], 'claude-sonnet-5-5': [2, 10, 2.5, 0.1], 'claude-opus-5-5': [4, 20, 5, 0.2] };
-  const DEF = { back: 21, ahead: 14, model: 'opus', mode: 'one', office: 'Lisa Navie', invoiced: false, onlyFlag: false, poAs: 'text', trackerSync: false };
+  const DEF = { back: 21, ahead: 14, model: 'opus', mode: 'one', office: 'Lisa Navie', invoiced: false, onlyFlag: false, poAs: 'text', trackerSync: true };
   const WEEK = 7 * 864e5;
 
   const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -223,7 +225,7 @@
       .replace(/<\/(p|div|li|h\d|tr|table|blockquote|ul|ol)>/gi, '\n')
       .replace(/<\/t[dh]>/gi, '\t');
     const d = html(h);
-    return String(d.body.textContent || '').replace(/ /g, ' ').replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    return String(d.body.textContent || '').replace(/ /g, ' ').replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').replace(/\n\n(?=- )/g, '\n').trim();
   }
   async function notes(code) {
     const d = html(await afText('/ims/Site/Service/Notes/AJAX_HTML_get_notes.cfm?dateorder=0&last3notes=0&isLoaded=1&wrCoded=' + encodeURIComponent(code) + '&_=' + Date.now()));
@@ -677,8 +679,10 @@ For every entry, quote the note's own words exactly as written (typos and all, u
     const mine = s.notes ? 'ETHAN\'S NOTES FOR THIS CHECK:\n' + strip(s.notes) : '';
     const pdfs = poPdfs(job);
     // the job's fingerprint: what the PO and notes say (Todoist isn't in it, so a card update doesn't reopen a flag)
-    job.fp = hashOf([job.desc, pdfs.map(p => p.id + ':' + p.size).join(','), (job.notes || []).map(n => n.when + n.who + n.text).join('|')].join('#'));
-    return { head, notesBlock, mine, pdfs, trim: tr, key: hashOf([head, notesBlock, mine, pdfs.map(p => p.id + ':' + p.size).join(','), S().model, S().mode, S().poAs, VER].join('|')) };
+    // the job's fingerprint ignores spacing and line breaks, so a change to how notes are tidied never brings a flag back
+    const sq = t => String(t || '').replace(/\s+/g, '');
+    job.fp = hashOf([sq(job.desc), pdfs.map(p => p.id + ':' + p.size).join(','), (job.notes || []).map(n => sq(n.when + n.who + n.text)).join('|')].join('#'));
+    return { head, notesBlock, mine, pdfs, trim: tr, key: hashOf([head, notesBlock, mine, pdfs.map(p => p.id + ':' + p.size).join(','), S().model, S().mode, S().poAs, PV].join('|')) };
   }
   const known = job => { const r = peek(job.wrid).res; return r && r.findings && r.findings.length ? 'FLAGS FROM THE LAST CHECK (use the same key if it\'s the same issue):\n' + r.findings.map(f => '- ' + f.key + ': ' + f.what).join('\n') : ''; };
 
@@ -714,7 +718,7 @@ For every entry, quote the note's own words exactly as written (typos and all, u
     const s = st(job.wrid);
     job.busy = true; job.err = '';
     try {
-      if (S().trackerSync && TC) { say('Bringing the Todoist card up to date…'); try { await TC.syncJob(job.jn); } catch (e) {} }
+      if ((IN_HUB || S().trackerSync) && TC) { say('Bringing the Todoist card up to date…'); try { await TC.syncJob(job.jn); } catch (e) {} }
       if (!job.loaded || Date.now() - job.loaded > 60e3) { say('Loading notes and PDFs…'); await loadJob(job); }
       if (!fieldNotes(job).length && !s.notes) throw new Error('No notes from the lads yet, nothing to check against');
       say('Reading the Todoist card and follow ups…');
