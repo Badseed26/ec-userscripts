@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EC PO check
 // @namespace    ec
-// @version      0.2.14
+// @version      0.2.15
 // @description  PO check button on the AroFlo calendar: reads the builder's PO against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts what it finds into Flag (costs money, needs you), Check (worth a look) and OK, each with the note and PO line it's based on. Dismiss, Sorting and Sorted per flag, shared across PC and phone. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running. Read only on AroFlo.
 // @match        https://office.aroflo.com/ims/Site/Calendar/*
 // @grant        GM_xmlhttpRequest
@@ -43,7 +43,7 @@
   const W = !IN_HUB && typeof unsafeWindow != 'undefined' ? unsafeWindow : window;
   if (W.__ecPo || window.top !== window.self) return;
   W.__ecPo = 1;
-  const VER = '0.2.14';
+  const VER = '0.2.15';
   // bump PV only when the prompt or the check's input changes, so a script update doesn't mark every job as changed
   const PV = 'p5';
 
@@ -1107,7 +1107,7 @@ ${f.extra ? `<div class="sub">For a revised PO: ${esc(f.extra)}</div>` : ''}${ta
     // this core's version: the lock keeps the newest one that has run on each kind of device, and an older copy on the
     // same kind (an AroFlo tab left open in Chrome since before an update) stands by till its page is reloaded (8/12: a
     // 0.2.8 tab closed a card 0.3.8 fixed). By kind, so Chrome's live update never stands the PC Hub down before its build.
-    const CORE_VER = '0.3.11';
+    const CORE_VER = '0.3.12';
     const verCmp = (a, b) => { const x = String(a || '0').split('.').map(Number), y = String(b || '0').split('.').map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d > 0 ? 1 : -1; } return 0; };
     const staleBy = o => { const v = o && o.vers && o.vers[env.dev]; return v && verCmp(v, CORE_VER) > 0 ? v : ''; };
     const LOCK_MS = 15 * 60e3, ALIVE_MS = 75 * 60e3, STEP_MS = 40e3, MAX_NEW = 10, NOTE_MAX = 900;
@@ -1370,7 +1370,8 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
     const aiSpent = (now) => { const d = env.get('aiDay', null); return d && d.d === new Date(now || Date.now()).toDateString() ? +d.usd || 0 : 0; };
     const aiAdd = (usd, now) => env.put('aiDay', { d: new Date(now || Date.now()).toDateString(), usd: +(aiSpent(now) + (+usd || 0)).toFixed(4) });
     // think: let the AI think before it writes (dearer, slower), from the run's storyThink or the storyThink setting
-    async function story(card, ds, line, newNotes, comments, think) {
+    // model: a test run can try another model (its storyModel); everything else is Sonnet
+    async function story(card, ds, line, newNotes, comments, think, model) {
       if (!env.ai) return null;
       const L = String(card.description || '').split('\n');
       const pts = L.slice(1).filter(l => l.trim() && !isData(l));
@@ -1381,9 +1382,10 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       if (ct.text) text += '\n\nCOMMENTS ON THE CARD (inbox checks, other chats and Ethan, oldest first' + (ct.left ? ', ' + ct.left + ' older ones left out' : '') + '):\n' + ct.text;
       // Sonnet (8/12): Haiku muddled figures on a busy card (9293: the 265 over PO and the Nash Rd lines run together)
       think = !!(think || env.get('storyThink', false));
-      const r = await env.ai({ model: env.storyModel || 'claude-sonnet-5-5', system: STORY_SYS, text, think, maxTokens: think ? 8000 : 1500, schema: { type: 'object', properties: { points: { type: 'array', items: { type: 'string' } } }, required: ['points'], additionalProperties: false } });
+      model = /^claude-(sonnet|opus|haiku)-5-5$/.test(String(model || '')) ? model : (env.storyModel || 'claude-sonnet-5-5');
+      const r = await env.ai({ model, system: STORY_SYS, text, think, maxTokens: think ? 8000 : 1500, schema: { type: 'object', properties: { points: { type: 'array', items: { type: 'string' } } }, required: ['points'], additionalProperties: false } });
       const p = (r && r.json && r.json.points || []).map(x => clean(x).replace(/^[-*\u2022]\s*/, '').replace(/\s*[\u2013\u2014]\s*/g, ', ')).filter(Boolean).slice(0, 5);
-      return p.length ? { points: p, cost: r.cost || 0 } : null;
+      return p.length ? { points: p, cost: r.cost || 0, model, usage: r.usage || null } : null;
     }
 
     // ---------- one card ----------
@@ -1444,7 +1446,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       // a day cap on the AI so a bug can't run up a bill (1 USD a day a device, then it waits for tomorrow)
       if (storyFresh.length && !close && o.story !== false && aiSpent() >= aiCap()) { storyOk = false; plan.changes.push('story not rewritten: the AI\'s 1 USD for today is used, it goes again tomorrow'); }
       else if (storyFresh.length && !close && o.story !== false) {
-        try { const s = await story(card, ds, line, storyFresh.length, await comments(), o.storyThink); storyOk = true; if (s) { aiAdd(s.cost); plan.story = s.points; plan.cost = s.cost; newDesc = [head2, lineOut].concat(s.points.map(x => '- ' + x)).join('\n'); plan.changes.push('story rewritten (' + storyFresh.length + ' new note' + (storyFresh.length > 1 ? 's' : '') + ')'); } }
+        try { const s = await story(card, ds, line, storyFresh.length, await comments(), o.storyThink, o.storyModel); storyOk = true; if (s) { aiAdd(s.cost); plan.story = s.points; plan.cost = s.cost; plan.model = s.model; if (s.usage) plan.usage = s.usage; newDesc = [head2, lineOut].concat(s.points.map(x => '- ' + x)).join('\n'); plan.changes.push('story rewritten (' + storyFresh.length + ' new note' + (storyFresh.length > 1 ? 's' : '') + ')'); } }
         catch (e) { plan.changes.push('story not rewritten: ' + String(e.message || e).slice(0, 80)); }
       } else storyOk = o.story !== false;
       const latest = all.length ? all[all.length - 1].ts : 0;
@@ -1651,7 +1653,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       say: m => { const l = GM_getValue('tsLog', []); l.push(new Date().toLocaleString('en-AU', { hour12: true }).replace(',', '') + ' ' + m); while (l.length > 60) l.shift(); GM_setValue('tsLog', l); try { console.log('[EC Tracker Sync] ' + m); } catch (e) {} },
       on: () => (IN_HUB ? (() => { try { return !hub.stopped(); } catch (e) { return false; } })() : !!S().trackerSync) && !!tdToken(),
       td, fetch: (u, o) => pageFetch(u, o),
-      ai: o => aiKey() ? claude({ model: o.model, system: o.system, content: [{ type: 'text', text: o.text }], maxTokens: o.maxTokens, schema: o.schema, effort: o.think ? 'medium' : 'low', thinkingOff: !o.think }).then(r => ({ json: r.json, cost: r.cost })) : Promise.resolve(null) };
+      ai: o => aiKey() ? claude({ model: o.model, system: o.system, content: [{ type: 'text', text: o.text }], maxTokens: o.maxTokens, schema: o.schema, effort: o.think ? 'medium' : 'low', thinkingOff: !o.think }).then(r => ({ json: r.json, cost: r.cost, usage: r.usage })) : Promise.resolve(null) };
     TC = ecTrackerCore(TCENV);
     if (!IN_HUB && tdToken()) TC.start();
   }
