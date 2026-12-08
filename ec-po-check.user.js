@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EC PO check
 // @namespace    ec
-// @version      0.2.13
+// @version      0.2.14
 // @description  PO check button on the AroFlo calendar: reads the builder's PO against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts what it finds into Flag (costs money, needs you), Check (worth a look) and OK, each with the note and PO line it's based on. Dismiss, Sorting and Sorted per flag, shared across PC and phone. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running. Read only on AroFlo.
 // @match        https://office.aroflo.com/ims/Site/Calendar/*
 // @grant        GM_xmlhttpRequest
@@ -22,7 +22,7 @@
   // Live updates (23/10): Tampermonkey only checks for a new version every few hours. This checks the repo's latest commit every
   // 2 min (free when nothing's changed) and keeps the newest code here, so a push runs on the next page load. If the new code needs
   // a permission this install hasn't got, or this browser won't run it, the built in copy below runs like before.
-  const __ecName = "ec-po-check", __ecVer = "0.2.13", __ecHave = new Set(["// @connect api.anthropic.com", "// @connect api.github.com", "// @connect api.todoist.com", "// @connect raw.githubusercontent.com", "// @grant GM_getValue", "// @grant GM_setValue", "// @grant GM_xmlhttpRequest", "// @grant unsafeWindow", "// @match https://office.aroflo.com/ims/Site/Calendar/*", "// @run-at document-idle"]);
+  const __ecName = "ec-po-check", __ecVer = "0.2.14", __ecHave = new Set(["// @connect api.anthropic.com", "// @connect api.github.com", "// @connect api.todoist.com", "// @connect raw.githubusercontent.com", "// @grant GM_getValue", "// @grant GM_setValue", "// @grant GM_xmlhttpRequest", "// @grant unsafeWindow", "// @match https://office.aroflo.com/ims/Site/Calendar/*", "// @run-at document-idle"]);
   const __ecInfo0 = typeof GM_info != 'undefined' ? GM_info : null;
   const __ecSay = m => { try { console.log('[live update] ' + __ecName + ': ' + m); } catch (e) {} };
   const __ecCmp = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; } return 0; };
@@ -73,7 +73,7 @@
   }
   if (window.top === window.self) { __ecCheck(); setInterval(__ecCheck, 2 * 60e3 + 5000); }
   if (__ecLive()) return;
-  // ---------- the built in copy (src/ec-po-check.js at 0.2.13) ----------
+  // ---------- the built in copy (src/ec-po-check.js at 0.2.14) ----------
 (function () {
   'use strict';
 
@@ -103,7 +103,7 @@
   const W = !IN_HUB && typeof unsafeWindow != 'undefined' ? unsafeWindow : window;
   if (W.__ecPo || window.top !== window.self) return;
   W.__ecPo = 1;
-  const VER = '0.2.13';
+  const VER = '0.2.14';
   // bump PV only when the prompt or the check's input changes, so a script update doesn't mark every job as changed
   const PV = 'p5';
 
@@ -1164,11 +1164,12 @@ ${f.extra ? `<div class="sub">For a revised PO: ${esc(f.extra)}</div>` : ''}${ta
     const SEC_NAME = { '6hfHgfXrQrWxV3GX': 'Booked / in progress', '6hfHgfW7XCVCQF3X': 'Invoicing' };
     const PHONE_TASK = '6hpjJ2vf294Q3wv5';      // job tracker > Inbox filer settings > * Phone list
     const LOCK_TASK = '6j7xhqRHj59M4MgX';       // job tracker > Inbox filer settings > * Tracker sync lock
-    // this core's version: the lock keeps the newest one that has run, and an older copy (an AroFlo tab left open in
-    // Chrome since before an update) stands by till its page is reloaded (8/12: a 0.2.8 tab closed a card 0.3.8 fixed)
-    const CORE_VER = '0.3.10';
+    // this core's version: the lock keeps the newest one that has run on each kind of device, and an older copy on the
+    // same kind (an AroFlo tab left open in Chrome since before an update) stands by till its page is reloaded (8/12: a
+    // 0.2.8 tab closed a card 0.3.8 fixed). By kind, so Chrome's live update never stands the PC Hub down before its build.
+    const CORE_VER = '0.3.11';
     const verCmp = (a, b) => { const x = String(a || '0').split('.').map(Number), y = String(b || '0').split('.').map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d > 0 ? 1 : -1; } return 0; };
-    const staleBy = o => o && o.ver && verCmp(o.ver, CORE_VER) > 0 ? o.ver : '';
+    const staleBy = o => { const v = o && o.vers && o.vers[env.dev]; return v && verCmp(v, CORE_VER) > 0 ? v : ''; };
     const LOCK_MS = 15 * 60e3, ALIVE_MS = 75 * 60e3, STEP_MS = 40e3, MAX_NEW = 10, NOTE_MAX = 900;
     const sleep = ms => new Promise(r => setTimeout(r, ms));
     const P = h => new DOMParser().parseFromString(h || '', 'text/html');
@@ -1290,20 +1291,21 @@ ${f.extra ? `<div class="sub">For a revised PO: ${esc(f.extra)}</div>` : ''}${ta
 
     // ---------- the lock and the shared state (one Todoist task: * Tracker sync lock) ----------
     // lock: <dev> <id> <ms> | last: pc-hub <ms> | chrome <ms> | phone <ms> | request: <ms> <dry|run> <dev|any> | done: ... | state: {json}
+    const verLine = vers => { const v = Object.assign({}, vers || {}); if (verCmp(v[env.dev], CORE_VER) < 0) v[env.dev] = CORE_VER; return Object.keys(v).sort().map(k => k + ' ' + v[k]).join(' | '); };
     const parseLock = desc => {
-      const L = String(desc || '').split('\n'); const o = { head: L[0] || 'EC Tracker Sync run lock and last runs. Don\'t edit.', lock: null, last: { 'pc-hub': 0, chrome: 0, phone: 0 }, req: null, done: '', ver: '', state: {} };
+      const L = String(desc || '').split('\n'); const o = { head: L[0] || 'EC Tracker Sync run lock and last runs. Don\'t edit.', lock: null, last: { 'pc-hub': 0, chrome: 0, phone: 0 }, req: null, done: '', vers: {}, state: {} };
       for (const l of L.slice(1)) {
         let m;
         if ((m = l.match(/^lock:\s*(\S+)\s+(\S+)\s+(\d{10,})/))) o.lock = { dev: m[1], id: m[2], at: +m[3] };
         else if (/^last:/.test(l)) for (const x of l.slice(5).split('|')) { const k = x.trim().split(/\s+/); if (k[0] in o.last) o.last[k[0]] = +k[1] || 0; }
         else if ((m = l.match(/^request:\s*(\d{10,})\s+(\w+)\s+(\S+)/))) o.req = { at: +m[1], mode: m[2], dev: m[3] };
         else if (/^done:/.test(l)) o.done = l.slice(5).trim();
-        else if ((m = l.match(/^ver:\s*([\d.]+)/))) o.ver = m[1];
+        else if (/^ver:/.test(l)) for (const x of l.slice(4).split('|')) { const k = x.trim().split(/\s+/); if (k.length == 2 && /^[\w-]+$/.test(k[0]) && /^\d+(\.\d+)*$/.test(k[1])) o.vers[k[0]] = k[1]; }
         else if (/^state:/.test(l)) { try { o.state = JSON.parse(l.slice(6).trim()) || {}; } catch (e) { o.state = {}; } }
       }
       return o; };
     const lockText = o => [o.head, 'lock: ' + (o.lock ? o.lock.dev + ' ' + o.lock.id + ' ' + o.lock.at : 'free'), 'last: ' + Object.keys(o.last).map(k => k + ' ' + (o.last[k] || 0)).join(' | '),
-      'request: ' + (o.req ? o.req.at + ' ' + o.req.mode + ' ' + o.req.dev : '0'), 'done: ' + (o.done || ''), 'ver: ' + (verCmp(o.ver, CORE_VER) > 0 ? o.ver : CORE_VER), 'state: ' + JSON.stringify(o.state || {})].join('\n');
+      'request: ' + (o.req ? o.req.at + ' ' + o.req.mode + ' ' + o.req.dev : '0'), 'done: ' + (o.done || ''), 'ver: ' + verLine(o.vers), 'state: ' + JSON.stringify(o.state || {})].join('\n');
     async function readLock() { const t = await td('GET', 'tasks/' + LOCK_TASK); return parseLock(t && t.description); }
     // Todoist takes about 16,000 characters in a description: if the state ever runs past 15,000, the jobs with the
     // oldest notes go first (they just get a fresh reading next run)
@@ -1427,7 +1429,8 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
     const aiCap = () => +env.get('aiCapUsd', 1) || 1;
     const aiSpent = (now) => { const d = env.get('aiDay', null); return d && d.d === new Date(now || Date.now()).toDateString() ? +d.usd || 0 : 0; };
     const aiAdd = (usd, now) => env.put('aiDay', { d: new Date(now || Date.now()).toDateString(), usd: +(aiSpent(now) + (+usd || 0)).toFixed(4) });
-    async function story(card, ds, line, newNotes, comments) {
+    // think: let the AI think before it writes (dearer, slower), from the run's storyThink or the storyThink setting
+    async function story(card, ds, line, newNotes, comments, think) {
       if (!env.ai) return null;
       const L = String(card.description || '').split('\n');
       const pts = L.slice(1).filter(l => l.trim() && !isData(l));
@@ -1437,7 +1440,8 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       const ct = commentsText(peopleComments(comments), 6000, 400);
       if (ct.text) text += '\n\nCOMMENTS ON THE CARD (inbox checks, other chats and Ethan, oldest first' + (ct.left ? ', ' + ct.left + ' older ones left out' : '') + '):\n' + ct.text;
       // Sonnet (8/12): Haiku muddled figures on a busy card (9293: the 265 over PO and the Nash Rd lines run together)
-      const r = await env.ai({ model: env.storyModel || 'claude-sonnet-5-5', system: STORY_SYS, text, maxTokens: 1500, schema: { type: 'object', properties: { points: { type: 'array', items: { type: 'string' } } }, required: ['points'], additionalProperties: false } });
+      think = !!(think || env.get('storyThink', false));
+      const r = await env.ai({ model: env.storyModel || 'claude-sonnet-5-5', system: STORY_SYS, text, think, maxTokens: think ? 8000 : 1500, schema: { type: 'object', properties: { points: { type: 'array', items: { type: 'string' } } }, required: ['points'], additionalProperties: false } });
       const p = (r && r.json && r.json.points || []).map(x => clean(x).replace(/^[-*\u2022]\s*/, '').replace(/\s*[\u2013\u2014]\s*/g, ', ')).filter(Boolean).slice(0, 5);
       return p.length ? { points: p, cost: r.cost || 0 } : null;
     }
@@ -1500,7 +1504,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       // a day cap on the AI so a bug can't run up a bill (1 USD a day a device, then it waits for tomorrow)
       if (storyFresh.length && !close && o.story !== false && aiSpent() >= aiCap()) { storyOk = false; plan.changes.push('story not rewritten: the AI\'s 1 USD for today is used, it goes again tomorrow'); }
       else if (storyFresh.length && !close && o.story !== false) {
-        try { const s = await story(card, ds, line, storyFresh.length, await comments()); storyOk = true; if (s) { aiAdd(s.cost); plan.story = s.points; plan.cost = s.cost; newDesc = [head2, lineOut].concat(s.points.map(x => '- ' + x)).join('\n'); plan.changes.push('story rewritten (' + storyFresh.length + ' new note' + (storyFresh.length > 1 ? 's' : '') + ')'); } }
+        try { const s = await story(card, ds, line, storyFresh.length, await comments(), o.storyThink); storyOk = true; if (s) { aiAdd(s.cost); plan.story = s.points; plan.cost = s.cost; newDesc = [head2, lineOut].concat(s.points.map(x => '- ' + x)).join('\n'); plan.changes.push('story rewritten (' + storyFresh.length + ' new note' + (storyFresh.length > 1 ? 's' : '') + ')'); } }
         catch (e) { plan.changes.push('story not rewritten: ' + String(e.message || e).slice(0, 80)); }
       } else storyOk = o.story !== false;
       const latest = all.length ? all[all.length - 1].ts : 0;
@@ -1707,7 +1711,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       say: m => { const l = GM_getValue('tsLog', []); l.push(new Date().toLocaleString('en-AU', { hour12: true }).replace(',', '') + ' ' + m); while (l.length > 60) l.shift(); GM_setValue('tsLog', l); try { console.log('[EC Tracker Sync] ' + m); } catch (e) {} },
       on: () => (IN_HUB ? (() => { try { return !hub.stopped(); } catch (e) { return false; } })() : !!S().trackerSync) && !!tdToken(),
       td, fetch: (u, o) => pageFetch(u, o),
-      ai: o => aiKey() ? claude({ model: o.model, system: o.system, content: [{ type: 'text', text: o.text }], maxTokens: o.maxTokens, schema: o.schema, effort: 'low', thinkingOff: true }).then(r => ({ json: r.json, cost: r.cost })) : Promise.resolve(null) };
+      ai: o => aiKey() ? claude({ model: o.model, system: o.system, content: [{ type: 'text', text: o.text }], maxTokens: o.maxTokens, schema: o.schema, effort: o.think ? 'medium' : 'low', thinkingOff: !o.think }).then(r => ({ json: r.json, cost: r.cost })) : Promise.resolve(null) };
     TC = ecTrackerCore(TCENV);
     if (!IN_HUB && tdToken()) TC.start();
   }
