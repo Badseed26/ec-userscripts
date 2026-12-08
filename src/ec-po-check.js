@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EC PO check
 // @namespace    ec
-// @version      0.2.10
+// @version      0.2.11
 // @description  PO check button on the AroFlo calendar: reads the builder's PO against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts what it finds into Flag (costs money, needs you), Check (worth a look) and OK, each with the note and PO line it's based on. Dismiss, Sorting and Sorted per flag, shared across PC and phone. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running. Read only on AroFlo.
 // @match        https://office.aroflo.com/ims/Site/Calendar/*
 // @grant        GM_xmlhttpRequest
@@ -43,7 +43,7 @@
   const W = !IN_HUB && typeof unsafeWindow != 'undefined' ? unsafeWindow : window;
   if (W.__ecPo || window.top !== window.self) return;
   W.__ecPo = 1;
-  const VER = '0.2.10';
+  const VER = '0.2.11';
   // bump PV only when the prompt or the check's input changes, so a script update doesn't mark every job as changed
   const PV = 'p5';
 
@@ -1401,10 +1401,12 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       let cs = null; const comments = async () => cs || (cs = await cardComments(card.id).catch(() => []));
       // section and close rules
       const done = ds.filter(d => !d.missing);
-      const invoiced = done.length && done.every(d => d.t.invoiced && /COMPLETED|ARCHIVED/.test(d.t.status));
+      // every job on the card has to be found and invoiced: a card for a job and its quote (9293 + quote 9357) stays open
+      // while the quote isn't a task in AroFlo's list (8/12, two cards closed early)
+      const invoiced = done.length && done.length == ds.length && done.every(d => d.t.invoiced && /COMPLETED|ARCHIVED/.test(d.t.status));
       const booked = done.some(d => (d.bookings || []).length);
       // Invoicing is for Completed jobs (an Archived one with no invoice was usually cancelled, so it stays where it is)
-      const completed = done.length && done.every(d => d.t.status == 'COMPLETED');
+      const completed = done.length && done.length == ds.length && done.every(d => d.t.status == 'COMPLETED');
       const labels = card.labels || [];
       let move = null, close = false;
       if (invoiced && labels.includes('close-invoiced')) close = true;

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EC PO check
 // @namespace    ec
-// @version      0.2.10
+// @version      0.2.11
 // @description  PO check button on the AroFlo calendar: reads the builder's PO against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts what it finds into Flag (costs money, needs you), Check (worth a look) and OK, each with the note and PO line it's based on. Dismiss, Sorting and Sorted per flag, shared across PC and phone. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running. Read only on AroFlo.
 // @match        https://office.aroflo.com/ims/Site/Calendar/*
 // @grant        GM_xmlhttpRequest
@@ -22,7 +22,7 @@
   // Live updates (23/10): Tampermonkey only checks for a new version every few hours. This checks the repo's latest commit every
   // 2 min (free when nothing's changed) and keeps the newest code here, so a push runs on the next page load. If the new code needs
   // a permission this install hasn't got, or this browser won't run it, the built in copy below runs like before.
-  const __ecName = "ec-po-check", __ecVer = "0.2.10", __ecHave = new Set(["// @connect api.anthropic.com", "// @connect api.github.com", "// @connect api.todoist.com", "// @connect raw.githubusercontent.com", "// @grant GM_getValue", "// @grant GM_setValue", "// @grant GM_xmlhttpRequest", "// @grant unsafeWindow", "// @match https://office.aroflo.com/ims/Site/Calendar/*", "// @run-at document-idle"]);
+  const __ecName = "ec-po-check", __ecVer = "0.2.11", __ecHave = new Set(["// @connect api.anthropic.com", "// @connect api.github.com", "// @connect api.todoist.com", "// @connect raw.githubusercontent.com", "// @grant GM_getValue", "// @grant GM_setValue", "// @grant GM_xmlhttpRequest", "// @grant unsafeWindow", "// @match https://office.aroflo.com/ims/Site/Calendar/*", "// @run-at document-idle"]);
   const __ecInfo0 = typeof GM_info != 'undefined' ? GM_info : null;
   const __ecSay = m => { try { console.log('[live update] ' + __ecName + ': ' + m); } catch (e) {} };
   const __ecCmp = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; } return 0; };
@@ -73,7 +73,7 @@
   }
   if (window.top === window.self) { __ecCheck(); setInterval(__ecCheck, 2 * 60e3 + 5000); }
   if (__ecLive()) return;
-  // ---------- the built in copy (src/ec-po-check.js at 0.2.10) ----------
+  // ---------- the built in copy (src/ec-po-check.js at 0.2.11) ----------
 (function () {
   'use strict';
 
@@ -103,7 +103,7 @@
   const W = !IN_HUB && typeof unsafeWindow != 'undefined' ? unsafeWindow : window;
   if (W.__ecPo || window.top !== window.self) return;
   W.__ecPo = 1;
-  const VER = '0.2.10';
+  const VER = '0.2.11';
   // bump PV only when the prompt or the check's input changes, so a script update doesn't mark every job as changed
   const PV = 'p5';
 
@@ -1461,10 +1461,12 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       let cs = null; const comments = async () => cs || (cs = await cardComments(card.id).catch(() => []));
       // section and close rules
       const done = ds.filter(d => !d.missing);
-      const invoiced = done.length && done.every(d => d.t.invoiced && /COMPLETED|ARCHIVED/.test(d.t.status));
+      // every job on the card has to be found and invoiced: a card for a job and its quote (9293 + quote 9357) stays open
+      // while the quote isn't a task in AroFlo's list (8/12, two cards closed early)
+      const invoiced = done.length && done.length == ds.length && done.every(d => d.t.invoiced && /COMPLETED|ARCHIVED/.test(d.t.status));
       const booked = done.some(d => (d.bookings || []).length);
       // Invoicing is for Completed jobs (an Archived one with no invoice was usually cancelled, so it stays where it is)
-      const completed = done.length && done.every(d => d.t.status == 'COMPLETED');
+      const completed = done.length && done.length == ds.length && done.every(d => d.t.status == 'COMPLETED');
       const labels = card.labels || [];
       let move = null, close = false;
       if (invoiced && labels.includes('close-invoiced')) close = true;
