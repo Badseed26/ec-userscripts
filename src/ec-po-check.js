@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EC PO check
 // @namespace    ec
-// @version      0.2.1
+// @version      0.2.2
 // @description  PO check button on the AroFlo calendar: reads the builder's PO against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts what it finds into Flag (costs money, needs you), Check (worth a look) and OK, each with the note and PO line it's based on. Dismiss, Sorting and Sorted per flag, shared across PC and phone. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running. Read only on AroFlo.
 // @match        https://office.aroflo.com/ims/Site/Calendar/*
 // @grant        GM_xmlhttpRequest
@@ -43,7 +43,7 @@
   const W = !IN_HUB && typeof unsafeWindow != 'undefined' ? unsafeWindow : window;
   if (W.__ecPo || window.top !== window.self) return;
   W.__ecPo = 1;
-  const VER = '0.2.1';
+  const VER = '0.2.2';
 
   const ORANGE = '#e8731a', GREY = '#4a4541', RED = '#c8201e', AMBER = '#b86e00';
   const FU = '6hfHcM9Gf74fgcJw';          // Todoist: WRE follow ups
@@ -1174,7 +1174,10 @@ ${f.extra ? `<div class="sub">For a revised PO: ${esc(f.extra)}</div>` : ''}${ta
       let j; try { j = JSON.parse(await af('/ims/Site/Calendar/AJAX/AJAX_JSON_get_schedule_groups.cfm?' + q)); } catch (e) { return null; }
       return (j.schedules || []).map(s => { const d = fromDmy(s.startdate); const who = clean(s.resourcename || s.username || s.name || (s.resources && s.resources.map && s.resources.map(r => r.name).join(', ')) || '').split(' ')[0];
         return { d, t: d ? DAYS[d.getDay()] + ' ' + dm(d) + ' ' + clean(s.starttime).replace(/\s/g, '').toLowerCase() + (who ? ' ' + who : '') : '' }; })
-        .filter(s => s.d && s.d >= t0).sort((a, b) => a.d - b.d).map(s => s.t);
+        .filter(s => s.d && s.d >= t0).sort((a, b) => a.d - b.d).map(s => s.t)
+        // two people on the same visit read as one: "Thu 10/12 7:30am Braydon + Ethan"
+        .reduce((out, t) => { const m = t.match(/^(\S+ \S+ \S+)(?: (.+))?$/); const last = out[out.length - 1];
+          if (m && last && last.startsWith(m[1] + ' ') && m[2]) out[out.length - 1] = last + ' + ' + m[2]; else if (!out.includes(t)) out.push(t); return out; }, []);
     }
     async function docPos(code) {
       const q = 'searchdocumenttype=task&idcoded=' + code + '&customfield_id=0&columns=document,comment,uploadedby,imgdatetimetaken,datetimeinserted&category_id=0&searchTaskBUs=childbus&_search=true&nd=' + Date.now() + '&rows=500&page=1&sidx=sortOrder&sord=asc';
@@ -1286,7 +1289,7 @@ ${f.extra ? `<div class="sub">For a revised PO: ${esc(f.extra)}</div>` : ''}${ta
       const d = ds[0]; const newest = (d.pos || []).slice(-1)[0];
       if (newest) { const cur = (f[1].match(/\b\d{8}(-\d{1,3})?\b/) || [])[0];
         if (!cur || /^no PO$/i.test(f[1].trim())) f[1] = 'PO ' + newest;
-        else if (cur.slice(0, 8) == newest.slice(0, 8) && sfx(newest) > (cur.slice(8) || '')) f[1] = f[1].replace(cur, newest); }
+        else if (cur.slice(0, 8) == newest.slice(0, 8) && sfx(newest) > (cur.slice(8) || '') && !f[1].includes(sfx(newest))) f[1] = f[1].replace(cur, newest); }
       if (f.length >= 4) { if (/^\?$|^\s*$/.test(f[3])) f[3] = builderOf(d.t.client); if (d.sup && !/\(/.test(f[3])) f[3] += ' (' + titleCase(d.sup) + ')'; }
       else f.push(builderOf(d.t.client) + (d.sup ? ' (' + titleCase(d.sup) + ')' : ''));
       return f.join(' | ');
@@ -1344,7 +1347,8 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       const done = ds.filter(d => !d.missing);
       const invoiced = done.length && done.every(d => d.t.invoiced && /COMPLETED|ARCHIVED/.test(d.t.status));
       const booked = done.some(d => (d.bookings || []).length);
-      const completed = done.length && done.every(d => /COMPLETED|ARCHIVED/.test(d.t.status));
+      // Invoicing is for Completed jobs (an Archived one with no invoice was usually cancelled, so it stays where it is)
+      const completed = done.length && done.every(d => d.t.status == 'COMPLETED');
       const labels = card.labels || [];
       let move = null, close = false;
       if (invoiced && labels.includes('close-invoiced')) close = true;
@@ -1460,7 +1464,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
         const pages = {};
         let i = 0, lastLock = Date.now();
         for (; i < pick.length; i += 3) {
-          if (!o.dry && !env.on()) { out.stopped = true; break; }
+          if (!o.dry && !o.force && !env.on()) { out.stopped = true; break; }
           const got = await pool(pick.slice(i, i + 3), 3, c => refreshCard(c, S, o));
           got.forEach(g => { if (g && g.err) out.errors.push(g.err); else if (g) { out.plans.push(g); out.cost += g.cost || 0; } });
           if (!o.dry && Date.now() - lastLock > 5 * 60e3) { L.lock = { dev: env.dev, id: env.devId, at: Date.now() }; L.state = S; await writeLock(L); lastLock = Date.now(); }
