@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EC PO check
 // @namespace    ec
-// @version      0.2.15
+// @version      0.2.16
 // @description  PO check button on the AroFlo calendar: reads the builder's PO against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts what it finds into Flag (costs money, needs you), Check (worth a look) and OK, each with the note and PO line it's based on. Dismiss, Sorting and Sorted per flag, shared across PC and phone. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running. Read only on AroFlo.
 // @match        https://office.aroflo.com/ims/Site/Calendar/*
 // @grant        GM_xmlhttpRequest
@@ -22,7 +22,7 @@
   // Live updates (23/10): Tampermonkey only checks for a new version every few hours. This checks the repo's latest commit every
   // 2 min (free when nothing's changed) and keeps the newest code here, so a push runs on the next page load. If the new code needs
   // a permission this install hasn't got, or this browser won't run it, the built in copy below runs like before.
-  const __ecName = "ec-po-check", __ecVer = "0.2.15", __ecHave = new Set(["// @connect api.anthropic.com", "// @connect api.github.com", "// @connect api.todoist.com", "// @connect raw.githubusercontent.com", "// @grant GM_getValue", "// @grant GM_setValue", "// @grant GM_xmlhttpRequest", "// @grant unsafeWindow", "// @match https://office.aroflo.com/ims/Site/Calendar/*", "// @run-at document-idle"]);
+  const __ecName = "ec-po-check", __ecVer = "0.2.16", __ecHave = new Set(["// @connect api.anthropic.com", "// @connect api.github.com", "// @connect api.todoist.com", "// @connect raw.githubusercontent.com", "// @grant GM_getValue", "// @grant GM_setValue", "// @grant GM_xmlhttpRequest", "// @grant unsafeWindow", "// @match https://office.aroflo.com/ims/Site/Calendar/*", "// @run-at document-idle"]);
   const __ecInfo0 = typeof GM_info != 'undefined' ? GM_info : null;
   const __ecSay = m => { try { console.log('[live update] ' + __ecName + ': ' + m); } catch (e) {} };
   const __ecCmp = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; } return 0; };
@@ -73,7 +73,7 @@
   }
   if (window.top === window.self) { __ecCheck(); setInterval(__ecCheck, 2 * 60e3 + 5000); }
   if (__ecLive()) return;
-  // ---------- the built in copy (src/ec-po-check.js at 0.2.15) ----------
+  // ---------- the built in copy (src/ec-po-check.js at 0.2.16) ----------
 (function () {
   'use strict';
 
@@ -103,7 +103,7 @@
   const W = !IN_HUB && typeof unsafeWindow != 'undefined' ? unsafeWindow : window;
   if (W.__ecPo || window.top !== window.self) return;
   W.__ecPo = 1;
-  const VER = '0.2.15';
+  const VER = '0.2.16';
   // bump PV only when the prompt or the check's input changes, so a script update doesn't mark every job as changed
   const PV = 'p5';
 
@@ -509,12 +509,12 @@
       cost += c; addCost(c);
       usage.in += u.input_tokens || 0; usage.out += u.output_tokens || 0; usage.cw += u.cache_creation_input_tokens || 0; usage.cr += u.cache_read_input_tokens || 0;
       const stop = j.stop_reason; stops.push(stop + ':' + (u.output_tokens || 0) + '/' + max);
-      if (stop == 'max_tokens') { if (o.noRetry || max >= 32000 || tries >= 3) throw Object.assign(new Error('the AI\'s answer got cut off (' + stops.join(', ') + ')'), { stops }); max = Math.min(64000, max * 2); continue; }
-      if (stop == 'refusal') throw new Error('the AI wouldn\'t check this one');
+      if (stop == 'max_tokens') { if (o.noRetry || max >= 32000 || tries >= 3) throw Object.assign(new Error('the AI\'s answer got cut off (' + stops.join(', ') + ')'), { stops, cost, usage }); max = Math.min(64000, max * 2); continue; }
+      if (stop == 'refusal') throw Object.assign(new Error('the AI wouldn\'t check this one'), { cost, usage });
       const text = (j.content || []).filter(c2 => c2.type == 'text').map(c2 => c2.text).join('');
       let json = null;
       try { json = JSON.parse(text); } catch (e) { const m = text.match(/```(?:json)?\s*([\s\S]*?)```/) || [0, text]; try { json = JSON.parse(m[1].slice(m[1].indexOf('{'), m[1].lastIndexOf('}') + 1)); } catch (er) {} }
-      if (!json) throw Object.assign(new Error('the AI\'s answer couldn\'t be read (' + stops.join(', ') + ')'), { stops });
+      if (!json) throw Object.assign(new Error('the AI\'s answer couldn\'t be read (' + stops.join(', ') + ')'), { stops, cost, usage });
       return { json, cost, usage, stop, stops, ms: Date.now() - t0, tries, format: useFormat };
     }
   }
@@ -1167,7 +1167,7 @@ ${f.extra ? `<div class="sub">For a revised PO: ${esc(f.extra)}</div>` : ''}${ta
     // this core's version: the lock keeps the newest one that has run on each kind of device, and an older copy on the
     // same kind (an AroFlo tab left open in Chrome since before an update) stands by till its page is reloaded (8/12: a
     // 0.2.8 tab closed a card 0.3.8 fixed). By kind, so Chrome's live update never stands the PC Hub down before its build.
-    const CORE_VER = '0.3.12';
+    const CORE_VER = '0.3.13';
     const verCmp = (a, b) => { const x = String(a || '0').split('.').map(Number), y = String(b || '0').split('.').map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d > 0 ? 1 : -1; } return 0; };
     const staleBy = o => { const v = o && o.vers && o.vers[env.dev]; return v && verCmp(v, CORE_VER) > 0 ? v : ''; };
     const LOCK_MS = 15 * 60e3, ALIVE_MS = 75 * 60e3, STEP_MS = 40e3, MAX_NEW = 10, NOTE_MAX = 900;
@@ -1429,6 +1429,14 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
     const aiCap = () => +env.get('aiCapUsd', 1) || 1;
     const aiSpent = (now) => { const d = env.get('aiDay', null); return d && d.d === new Date(now || Date.now()).toDateString() ? +d.usd || 0 : 0; };
     const aiAdd = (usd, now) => env.put('aiDay', { d: new Date(now || Date.now()).toDateString(), usd: +(aiSpent(now) + (+usd || 0)).toFixed(4) });
+    // every AI call: what it cost counts toward the day cap even when its answer can't be used (8/12: three unreadable
+    // answers weren't counted, and a story that fails is tried again on the next run)
+    async function aiCall(o) {
+      let r;
+      try { r = await env.ai(o); } catch (e) { if (e && e.cost) aiAdd(e.cost); throw e; }
+      if (r && r.cost) aiAdd(r.cost);
+      return r;
+    }
     // think: let the AI think before it writes (dearer, slower), from the run's storyThink or the storyThink setting
     // model: a test run can try another model (its storyModel); everything else is Sonnet
     async function story(card, ds, line, newNotes, comments, think, model) {
@@ -1443,7 +1451,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       // Sonnet (8/12): Haiku muddled figures on a busy card (9293: the 265 over PO and the Nash Rd lines run together)
       think = !!(think || env.get('storyThink', false));
       model = /^claude-(sonnet|opus|haiku)-5-5$/.test(String(model || '')) ? model : (env.storyModel || 'claude-sonnet-5-5');
-      const r = await env.ai({ model, system: STORY_SYS, text, think, maxTokens: think ? 8000 : 1500, schema: { type: 'object', properties: { points: { type: 'array', items: { type: 'string' } } }, required: ['points'], additionalProperties: false } });
+      const r = await aiCall({ model, system: STORY_SYS, text, think, maxTokens: think ? 8000 : 1500, schema: { type: 'object', properties: { points: { type: 'array', items: { type: 'string' } } }, required: ['points'], additionalProperties: false } });
       const p = (r && r.json && r.json.points || []).map(x => clean(x).replace(/^[-*\u2022]\s*/, '').replace(/\s*[\u2013\u2014]\s*/g, ', ')).filter(Boolean).slice(0, 5);
       return p.length ? { points: p, cost: r.cost || 0, model, usage: r.usage || null } : null;
     }
@@ -1506,7 +1514,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       // a day cap on the AI so a bug can't run up a bill (1 USD a day a device, then it waits for tomorrow)
       if (storyFresh.length && !close && o.story !== false && aiSpent() >= aiCap()) { storyOk = false; plan.changes.push('story not rewritten: the AI\'s 1 USD for today is used, it goes again tomorrow'); }
       else if (storyFresh.length && !close && o.story !== false) {
-        try { const s = await story(card, ds, line, storyFresh.length, await comments(), o.storyThink, o.storyModel); storyOk = true; if (s) { aiAdd(s.cost); plan.story = s.points; plan.cost = s.cost; plan.model = s.model; if (s.usage) plan.usage = s.usage; newDesc = [head2, lineOut].concat(s.points.map(x => '- ' + x)).join('\n'); plan.changes.push('story rewritten (' + storyFresh.length + ' new note' + (storyFresh.length > 1 ? 's' : '') + ')'); } }
+        try { const s = await story(card, ds, line, storyFresh.length, await comments(), o.storyThink, o.storyModel); storyOk = true; if (s) { plan.story = s.points; plan.cost = s.cost; plan.model = s.model; if (s.usage) plan.usage = s.usage; newDesc = [head2, lineOut].concat(s.points.map(x => '- ' + x)).join('\n'); plan.changes.push('story rewritten (' + storyFresh.length + ' new note' + (storyFresh.length > 1 ? 's' : '') + ')'); } }
         catch (e) { plan.changes.push('story not rewritten: ' + String(e.message || e).slice(0, 80)); }
       } else storyOk = o.story !== false;
       const latest = all.length ? all[all.length - 1].ts : 0;
@@ -1697,7 +1705,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       setInterval(tick, Math.max(1000, +env.get('tickMs', 30000) || 30000));
     }
 
-    return { CORE_VER, verCmp, staleBy, aiCap, aiSpent, aiAdd, cardComments, peopleComments, commentsText, syncAll, syncJob, refreshCard, jobData, trackerCards, readLock, takeLock, freeLock, taskIndex, invoices, notesOf, jnsOn, start, partsOf, dataLine, headerFor, parseLock, lockText, myTurn,
+    return { CORE_VER, verCmp, staleBy, aiCap, aiSpent, aiAdd, aiCall, cardComments, peopleComments, commentsText, syncAll, syncJob, refreshCard, jobData, trackerCards, readLock, takeLock, freeLock, taskIndex, invoices, notesOf, jnsOn, start, partsOf, dataLine, headerFor, parseLock, lockText, myTurn,
       card: async jn => (await trackerCards()).find(c => jnsOn(c).includes(String(jn))) || null };
   }
   // ==================== end of EC TRACKER CORE ====================
