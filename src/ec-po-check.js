@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EC PO check
 // @namespace    ec
-// @version      0.2.3
+// @version      0.2.4
 // @description  PO check button on the AroFlo calendar: reads the builder's PO against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts what it finds into Flag (costs money, needs you), Check (worth a look) and OK, each with the note and PO line it's based on. Dismiss, Sorting and Sorted per flag, shared across PC and phone. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running. Read only on AroFlo.
 // @match        https://office.aroflo.com/ims/Site/Calendar/*
 // @grant        GM_xmlhttpRequest
@@ -43,7 +43,7 @@
   const W = !IN_HUB && typeof unsafeWindow != 'undefined' ? unsafeWindow : window;
   if (W.__ecPo || window.top !== window.self) return;
   W.__ecPo = 1;
-  const VER = '0.2.3';
+  const VER = '0.2.4';
   // bump PV only when the prompt or the check's input changes, so a script update doesn't mark every job as changed
   const PV = 'p2';
 
@@ -1232,19 +1232,21 @@ ${f.extra ? `<div class="sub">For a revised PO: ${esc(f.extra)}</div>` : ''}${ta
     async function readLock() { const t = await td('GET', 'tasks/' + LOCK_TASK); return parseLock(t && t.description); }
     async function writeLock(o) { await td('POST', 'tasks/' + LOCK_TASK, { description: lockText(o) }); }
     // Take the lock: free, run out (15 min) or ours already. Wait a moment and read it back, so two devices can't both win.
+    // the lock is held by this copy of the script, not just this device: two AroFlo tabs in one Chrome share a device id
+    const ME = env.devId + '.' + Math.random().toString(36).slice(2, 6);
     async function takeLock() {
       let o = await readLock();
-      const mine = o.lock && o.lock.id === env.devId;
+      const mine = o.lock && o.lock.id === ME;
       if (o.lock && !mine && Date.now() - o.lock.at < LOCK_MS) return { ok: false, o, why: 'locked by ' + o.lock.dev + ' ' + Math.round((Date.now() - o.lock.at) / 60e3) + ' min ago' };
-      o.lock = { dev: env.dev, id: env.devId, at: Date.now() }; await writeLock(o);
+      o.lock = { dev: env.dev, id: ME, at: Date.now() }; await writeLock(o);
       await sleep(+env.get('lockWaitMs', 2500) || 2500);
       o = await readLock();
-      if (o.lock && o.lock.id === env.devId) return { ok: true, o };
+      if (o.lock && o.lock.id === ME) return { ok: true, o };
       return { ok: false, o, why: 'lost the lock to ' + (o.lock ? o.lock.dev : '?') };
     }
     async function freeLock(o, last, done) {
       const n = await readLock();
-      if (n.lock && n.lock.id !== env.devId) { o = n; } else { n.lock = null; }
+      if (n.lock && n.lock.id !== ME) { o = n; } else { n.lock = null; }
       if (last) n.last[env.dev] = Date.now();
       if (done) n.done = env.dev + ' ' + stamp() + ' ' + done;
       n.state = o.state || n.state;
@@ -1471,7 +1473,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
           if (!o.dry && !o.force && !env.on()) { out.stopped = true; break; }
           const got = await pool(pick.slice(i, i + 3), 3, c => refreshCard(c, S, o));
           got.forEach(g => { if (g && g.err) out.errors.push(g.err); else if (g) { out.plans.push(g); out.cost += g.cost || 0; } });
-          if (!o.dry && Date.now() - lastLock > 5 * 60e3) { L.lock = { dev: env.dev, id: env.devId, at: Date.now() }; L.state = S; await writeLock(L); lastLock = Date.now(); }
+          if (!o.dry && Date.now() - lastLock > 5 * 60e3) { L.lock = { dev: env.dev, id: ME, at: Date.now() }; L.state = S; await writeLock(L); lastLock = Date.now(); }
         }
         if (!o.only && !out.stopped) {
           out.newCards = await newCards(cards, S, o.dry).catch(e => { out.errors.push('new cards: ' + e.message); return []; });
