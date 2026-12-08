@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         EC PO check
 // @namespace    ec
-// @version      0.2.16
-// @description  PO check button on the AroFlo calendar: reads the builder's PO against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts what it finds into Flag (costs money, needs you), Check (worth a look) and OK, each with the note and PO line it's based on. Dismiss, Sorting and Sorted per flag, shared across PC and phone. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running. Read only on AroFlo.
+// @version      0.3.0
+// @description  PO check button on the AroFlo calendar: reads any builder's PO and WRE's private quotes against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts the jobs into folders (Flags, Check, New changes, Sorting, OK). Flag (costs money, needs you), Check (worth a look, or the customer already OK'd it) and OK, each with the note and PO or quote line it's based on. A job only shows check again when something on it changes. Dismiss, Sorting and Sorted per flag, shared across PC and phone. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running. Read only on AroFlo.
 // @match        https://office.aroflo.com/ims/Site/Calendar/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -22,7 +22,7 @@
   // Live updates (23/10): Tampermonkey only checks for a new version every few hours. This checks the repo's latest commit every
   // 2 min (free when nothing's changed) and keeps the newest code here, so a push runs on the next page load. If the new code needs
   // a permission this install hasn't got, or this browser won't run it, the built in copy below runs like before.
-  const __ecName = "ec-po-check", __ecVer = "0.2.16", __ecHave = new Set(["// @connect api.anthropic.com", "// @connect api.github.com", "// @connect api.todoist.com", "// @connect raw.githubusercontent.com", "// @grant GM_getValue", "// @grant GM_setValue", "// @grant GM_xmlhttpRequest", "// @grant unsafeWindow", "// @match https://office.aroflo.com/ims/Site/Calendar/*", "// @run-at document-idle"]);
+  const __ecName = "ec-po-check", __ecVer = "0.3.0", __ecHave = new Set(["// @connect api.anthropic.com", "// @connect api.github.com", "// @connect api.todoist.com", "// @connect raw.githubusercontent.com", "// @grant GM_getValue", "// @grant GM_setValue", "// @grant GM_xmlhttpRequest", "// @grant unsafeWindow", "// @match https://office.aroflo.com/ims/Site/Calendar/*", "// @run-at document-idle"]);
   const __ecInfo0 = typeof GM_info != 'undefined' ? GM_info : null;
   const __ecSay = m => { try { console.log('[live update] ' + __ecName + ': ' + m); } catch (e) {} };
   const __ecCmp = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; } return 0; };
@@ -73,7 +73,7 @@
   }
   if (window.top === window.self) { __ecCheck(); setInterval(__ecCheck, 2 * 60e3 + 5000); }
   if (__ecLive()) return;
-  // ---------- the built in copy (src/ec-po-check.js at 0.2.16) ----------
+  // ---------- the built in copy (src/ec-po-check.js at 0.3.0) ----------
 (function () {
   'use strict';
 
@@ -103,9 +103,9 @@
   const W = !IN_HUB && typeof unsafeWindow != 'undefined' ? unsafeWindow : window;
   if (W.__ecPo || window.top !== window.self) return;
   W.__ecPo = 1;
-  const VER = '0.2.16';
+  const VER = '0.3.0';
   // bump PV only when the prompt or the check's input changes, so a script update doesn't mark every job as changed
-  const PV = 'p5';
+  const PV = 'p6';
 
   const ORANGE = '#e8731a', GREY = '#4a4541', RED = '#c8201e', AMBER = '#b86e00';
   const FU = '6hfHcM9Gf74fgcJw';          // Todoist: WRE follow ups
@@ -255,14 +255,57 @@
     }).filter(t => /^\d+$/.test(t.jn || ''));
   }
 
+  // ---------- private quotes (0.3.0, Ethan 9/12: "flag works done beyond what a private quote in AroFlo allows") ----------
+  // WRE's own quotes, from AroFlo's quotes API: the job's own JN, plus any quote JN the job's tracker card names. Read
+  // only. A rejected or declined quote doesn't count.
+  const cfApi = p => pageFetch('/cf-api' + p, { credentials: 'include', cache: 'no-store', headers: { accept: 'application/json' } })
+    .then(r => { if (!r.ok) throw new Error('AroFlo said ' + r.status); return r.json(); });
+  const qList = {}, qOne = {};
+  async function quotesByJn(jn) {
+    const c = qList[jn]; if (c && Date.now() - c.at < 10 * 60e3) return c.list;
+    const j = await cfApi('/quotes?limit=20&page=1&jobNumber=' + encodeURIComponent(jn));
+    const list = ((j && j.items) || []).filter(q => String(q.jobNumber) == String(jn) && !/REJECT|DECLIN|CANCEL|LOST/i.test(q.status || ''));
+    qList[jn] = { at: Date.now(), list }; return list;
+  }
+  const richText = h => { const d = html(String(h || '').replace(/<li[^>]*>/gi, '\n- ').replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|h\d|tr|ul|ol)>/gi, '\n'));
+    return String(d.body.textContent || '').replace(/ /g, ' ').replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{2,}/g, '\n').trim(); };
+  const nameOf = x => !x ? '' : typeof x == 'object' ? clean(x.name || x.status || x.acceptanceStatus || '') : clean(x);
+  async function quoteOf(id) {
+    const c = qOne[id]; if (c && Date.now() - c.at < 10 * 60e3) return c.q;
+    const [q, li] = await Promise.all([cfApi('/quotes/' + id), cfApi('/quotes/' + id + '/lineitems?limit=200')]);
+    const items = (li && li.items) || [], kids = {}, ord = (a, b) => (a.displayOrder || 0) - (b.displayOrder || 0);
+    items.forEach(i => { if (i.parentId) (kids[i.parentId] = kids[i.parentId] || []).push(i); });
+    const one = (i, ind) => ind + (+i.quantity || 1) + ' x ' + clean(i.item).slice(0, 120) + (i.type == 'LABOUR' ? ' (labour)' : '') + (i.isOptional ? (i.isApproved ? ' (optional, picked)' : ' (optional, not picked)') : '');
+    const lines = []; items.filter(i => !i.parentId).sort(ord).forEach(i => { lines.push(one(i, '- ')); (kids[i.id] || []).sort(ord).forEach(k => lines.push(one(k, '   - '))); });
+    const out = { id, jn: String(q.jobNumber || ''), name: clean(q.name), status: clean(q.status), acc: nameOf(q.acceptanceStatus), total: q.counts && q.counts.total,
+      desc: richText(q.description).slice(0, 4000), lines: lines.join('\n').slice(0, 6000) };
+    qOne[id] = { at: Date.now(), q: out }; return out;
+  }
+  // the job's quotes: its own JN and the quote JNs its card names (kept from the last check)
+  async function loadQuotes(job) {
+    const jns = [...new Set([job.jn].concat(peek(job.wrid).qjn || [], job.qjnExtra || []).filter(Boolean).map(String))];
+    const out = []; job.qErr = '';
+    for (const n of jns) { try { for (const q of await quotesByJn(n)) out.push(await quoteOf(q.id)); } catch (e) { job.qErr = String(e.message || e); } }
+    job.quotes = out; return out;
+  }
+  const cardQuoteJns = job => { const c = job.ctx && job.ctx.card; if (!c) return [];
+    return [...new Set((String(c.content || '') + '\n' + String(c.description || '').split('\n')[0]).match(/quote(?: JN)?:? ?\d{3,6}/gi) || [])].map(x => x.match(/\d+/)[0]).filter(n => n != job.jn); };
+
   // which PDFs on the task are the builder's PO (every revision counts), newest first. Job packs, quotes, invoices and reports aren't.
+  // 0.3.0 (Ethan 9/12, every builder): ARC's "PO118551-BU01-001.pdf", Responsive's and Reconstruct's "work_order_RB-7225-
+  // 24214_Wired_Rite.pdf" count too, by their names or the job's order number (Cust ON) in them.
+  const orderRefs = job => { const c = clean(job.custOn).toLowerCase(); if (!/\d{3}/.test(c)) return [];
+    const t = c.split(/[\s,/]+/).filter(x => /\d{3}/.test(x)); return [...new Set(t.concat(t.map(x => x.split('-').slice(0, 2).join('-'))).concat(t.map(x => x.split('-')[0])))].filter(x => x.length >= 5 && /\d{3}/.test(x)); };
   function poPdfs(job) {
-    const nums = (String(job.custOn + ' ' + job.name + ' ' + job.desc).match(/\b\d{6,10}\b/g) || []).map(n => n.slice(0, 8));
-    return (job.pdfs || []).filter(d => !/job ?pack|quote|invoice|tax inv|report|swms|certificate|\bcoc\b|form ?12|esa|safety advice|receipt/i.test(d.name) &&
-      (/purchase ?order|work ?order|\bp\.?o\b|variation/i.test(d.name) || nums.some(n => d.name.includes(n))))
+    const nums = (String(job.custOn + ' ' + job.name + ' ' + job.desc).match(/\b\d{6,10}\b/g) || []).map(n => n.slice(0, 8)), refs = orderRefs(job);
+    return (job.pdfs || []).filter(d => !/job ?pack|quote|invoice|tax inv|report|swms|certificate|\bcoc\b|form ?12|esa|safety advice|receipt|site ?plan/i.test(d.name) &&
+      (/purchase[ _-]?order|work[ _-]?order|\bp\.?o\b|\bpo[ _-]?\d|\bwo\b|variation/i.test(d.name) || nums.some(n => d.name.includes(n)) || refs.some(r => d.name.toLowerCase().includes(r))))
       .sort((a, b) => (b.ts - a.ts) || (b.size - a.size)).slice(0, 6);
   }
-  const hasPo = j => /P\.?\s?O\.?\s*(No|Number|#)|purchase order|work order/i.test(j.desc + ' ' + j.quoteDesc) || /\b\d{6,10}\b/.test(j.custOn || '') || /^\s*\d{8}/.test(j.name || '');
+  // a builder job: a PO number or work order in its description, an order number in Cust ON (any builder: 20250467-01,
+  // PO118551-BU01-001, RB-7225, JB04574), or a builder as the client
+  const BUILDERS = /ambrose|responsive|north ?star|\barc\b|reconstruct|\bahi\b|bentino/i;
+  const hasPo = j => /P\.?\s?O\.?\s*(No|Number|#)|purchase order|work order/i.test(j.desc + ' ' + j.quoteDesc) || /\d{3}/.test(j.custOn || '') || /^\s*\d{8}/.test(j.name || '') || BUILDERS.test(j.client || '');
   const officeRe = () => { const n = S().office.split(',').map(clean).filter(Boolean); return n.length ? new RegExp('^(' + n.map(x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'i') : /^$/; };
   const isField = n => !officeRe().test(clean(n.who));
   const fieldNotes = j => (j.notes || []).filter(isField);
@@ -440,7 +483,8 @@
   }
 
   // ---------- flag states, shared through Todoist (* PO check flags) ----------
-  // {v:1, j:{JN:{key:{s:'d'|'g'|'s', at, fp, fu, w}}}}  d = Dismiss, g = Sorting (going), s = Sorted
+  // {v:1, j:{JN:{key:{s:'d'|'g'|'s', at, fp, fu, w}}}, q:{JN:{at, code, by}}}  d = Dismiss, g = Sorting (going), s = Sorted.
+  // q (0.3.0): jobs EC Notes watch wants checked (a note with extra work in it); the Hub's PO check takes them off.
   let FS = { v: 1, j: {} }, fsAt = 0, fsErr = '';
   const fsParse = desc => { const L = String(desc || '').split('\n'); try { const o = JSON.parse(L.slice(1).join('\n') || '{}'); return o && o.j ? o : { v: 1, j: {} }; } catch (e) { return { v: 1, j: {} }; } };
   async function fsLoad(force) {
@@ -457,9 +501,10 @@
     if (!Object.keys(o.j[jn]).length) delete o.j[jn];
     // old ones go after 120 days
     const cut = Date.now() - 120 * 864e5; Object.keys(o.j).forEach(j => { Object.keys(o.j[j]).forEach(k => { if ((o.j[j][k].at || 0) < cut) delete o.j[j][k]; }); if (!Object.keys(o.j[j]).length) delete o.j[j]; });
-    await td('POST', 'tasks/' + FLAGS_TASK, { description: 'PO check flag states (Dismiss, Sorting, Sorted), shared between the PC, the phone and the Hub. The PO check script writes this. Don\'t edit.\n' + JSON.stringify(o) });
-    FS = o; fsAt = Date.now(); GM_setValue('fsCache', FS);
+    await fsWrite(o);
   }
+  const FS_HEAD = 'PO check flag states (Dismiss, Sorting, Sorted), shared between the PC, the phone and the Hub. The PO check script writes this. Don\'t edit.';
+  async function fsWrite(o) { await td('POST', 'tasks/' + FLAGS_TASK, { description: FS_HEAD + '\n' + JSON.stringify(o) }); FS = o; fsAt = Date.now(); GM_setValue('fsCache', FS); }
   const words = s => new Set(clean(s).toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(' ').filter(w => w.length > 2 && !/^(the|and|not|on|po|for|with|but)$/.test(w)));
   const sameish = (a, b) => { const x = words(a), y = words(b); if (!x.size || !y.size) return false; let n = 0; x.forEach(w => { if (y.has(w)) n++; }); return n / Math.min(x.size, y.size) >= 0.6; };
   // a finding's saved state, by key, else by a near match on its wording
@@ -519,17 +564,18 @@
     }
   }
 
-  const CHECK_SYS = `You check jobs for Wired Rite Electrical (WRE), an electrical contractor in south east Queensland doing insurance repair work for builders, mostly Ambrose. The builder's PO (purchase order) says what electrical work they'll pay for. The lads' site notes say what was really there and what they did. Your job: find what costs WRE money or needs Ethan to ring the builder, and say plainly what's covered. Ethan runs the jobs, Lisa is the office, Lachie (Lachlan), Pearce and Braydon are the lads on the tools. Ethan is often on the tools too.
+  const CHECK_SYS = `You check jobs for Wired Rite Electrical (WRE), an electrical contractor in south east Queensland doing insurance repair work for builders (mostly Ambrose, also Responsive, Northstar, ARC, Reconstruct and others) and private work for owners. The builder's PO (purchase order) says what electrical work they'll pay for. On a private job WRE's own quote is the scope instead, and an owner on a builder job can also have a private quote for extras the insurance doesn't cover. The lads' site notes say what was really there and what they did. Your job: find what costs WRE money or needs Ethan to ring the builder, and say plainly what's covered. Ethan runs the jobs, Lisa is the office, Lachie (Lachlan), Pearce and Braydon are the lads on the tools. Ethan is often on the tools too.
 
 WHAT YOU GET
 - The task description (the office's copy of the PO, plus site info and the PO numbers).
-- The PO lines read off the PO PDFs on the task, newest first. They beat the description where the two differ. A different PO suffix (-02, -08) is its own PO and adds to the others unless it plainly replaces them. The same PO number issued again later replaces its older copy, but the older copy still tells you what was allowed and invoiced before it changed.
+- Private quotes, if the job has any: WRE's own quote to the owner, with its status, the customer's acceptance, its wording and its lines. On a private job (no builder PO) the quote is the scope: read it like a PO. On a builder job with a private quote too, the PO covers the builder's work and the quote covers the owner's private extras; each extra belongs to one of them, never both.
+- The PO lines read off the PO PDFs on the task, newest first. Ambrose POs come as clean text. Other builders' POs come as the PDF itself: read their works lines, rates and quantities the same way. They beat the description where the two differ. A different PO suffix (-02, -08) is its own PO and adds to the others unless it plainly replaces them. The same PO number issued again later replaces its older copy, but the older copy still tells you what was allowed and invoiced before it changed.
 - Ethan's Todoist job tracker card for the job, its comments and his open follow ups: what's been agreed, chased or sorted. Where the Todoist context and the site notes disagree about what's on site or what was done, the site notes win. Todoist is good for approvals, prices sent, variations asked for and what Ethan's already chasing.
 - The notes on the task, newest first. FIELD notes are the lads and Ethan on site. OFFICE notes are Lisa (often a builder's email copied in). Ethan's office notes (emails he sent, what a supervisor told him) count as approvals and decisions. Quoted email chains that repeat an earlier note have been cut down.
 - Ethan's notes for this check, if any. Ethan is the boss: his notes beat everything.
 - The flags from the last check, if any, with their keys.
 
-HOW AMBROSE POs WORK (read this carefully, it's where most false flags come from)
+HOW AMBROSE POs WORK (read this carefully, it's where most false flags come from; other builders' POs work much the same way: items per type and room, allowances, visits)
 - Solar replacement lines are allowances, not a spec. "Remove, supply and install replace solar panels including Isolator/Inverters - up to 440w per panel 22 EA", "Remove & Replace Solar PV Panels and Invertor - per kW 2 EA", "6 x 440W", "up to 440w x16" are how Ambrose prices a whole system replacement. The count and wattage on the PO are placeholders. The old system on the roof will have a different count and wattage (22 x 290W, 24 x 270W, 16 x 200W) and the new one will be fewer, bigger panels (14 x 475W). That is normal and covered. Never flag a count or wattage difference on a solar replacement line. The site notes say what was really there.
 - A different story: "Remove and replace solar panel only 1 EA" means one panel. A whole system replaced under that line is not covered.
 - Solar remove and reinstall lines ("Remove, store and reinstall solar panels - including testing 24 EA") are paid per panel. More panels taken off and put back than the PO count is over the allowance. Fewer is fine.
@@ -542,6 +588,14 @@ HOW AMBROSE POs WORK (read this carefully, it's where most false flags come from
 - A trip made to suit the job's timing (cutting out the switches and GPOs before the painters, coming back once another trade has finished) is an extra visit when the PO's visits are already used, even when a WRE note says "we want" or "we'll" do it that way. It's how the job had to be done, not WRE's own choice, so Ethan still wants it flagged unless it's been sorted.
 - A "PS PO" is a provisional sum. Ethan invoices it at the agreed figure.
 - Owners and builders change their minds: an item the owner doesn't want back, or one the roofers already did, means that PO line wasn't done.
+
+HOW PRIVATE QUOTES WORK
+- A quote's lines and wording are what the owner agreed to pay for. The lads doing roughly that is fine: the same items in the same places, a different but equal fitting the wording allows, a count off by one where the quote says "approx" or "up to". Don't nitpick wording.
+- More than the quote (more items, an extra room, dearer or different gear, an extra run of cable or conduit the quote doesn't cover, an extra visit) is over the quote: not_on_po or over_allowance, same as a PO. Say "quote" in the what, e.g. "3 extra downlights in the patio, quote covers 4".
+- Optional lines only count if they're marked picked, or the notes or Todoist say the owner asked for that option.
+- A quote not accepted yet: work done against it is a check (the owner hasn't signed off), unless the notes or Todoist show the owner agreed (a verbal price, "go ahead").
+- Quote lines not done yet because the job isn't finished aren't findings. A quote line the owner dropped is line_not_done.
+- po_quote and extra work for quotes too: po_quote is the quote line it's measured against, extra is the line for a variation to the quote.
 
 WHAT TO REPORT
 Report only what costs WRE money or needs a call, plus what Ethan should leave off the invoice:
@@ -559,12 +613,13 @@ THE THREE LEVELS
 - "check": worth a look but not money on the table right now: a PO line not done (keep it off the invoice), anything already approved or sorted (set approved true), small stuff (re-securing a loose light), unclear notes, a likely return visit.
 - "ok": everything the notes show that the PO covers. Put these in the ok list, one short line each.
 If a note, Todoist or Ethan's notes show the builder approved the extra, a variation or revised PO was sent or is coming, Ethan already invoiced it or agreed to stick to the PO value, then it's sorted: report it as "check" with approved true, never "flag".
+The same when a note says the customer or owner approved it, asked for it or OK'd a price ("customer approved", "owner happy to pay", "homeowner asked for 2 more and agreed the price"): report it as "check" with approved true, never "flag", and make sure note_quote shows who OK'd it and note_from has whose note and the date, so Ethan can make sure it gets priced or added to the PO or quote. An OK with no price agreed is still a check, not a flag. With no approval anywhere, it's a flag.
 PO work not done yet because the job isn't finished is not a finding. The lads' admin (timesheets, photos, travel, lock box codes) is not a finding. Don't guess at what might be in the ceiling: only report what the notes or Todoist actually say.
 
 EVERY FINDING QUOTES ITS EVIDENCE
 - note_quote: the exact words from the note (or Todoist comment) it's based on, copied as written, typos and all, up to about 25 words. Never reword it. Empty only when the finding is that the notes say nothing about a PO line.
 - note_from: whose note and the date, e.g. "Pearce 21/10" or "Todoist card".
-- po_quote: the exact PO line it's measured against, copied as written, up to about 25 words, with its quantity if it has one. Empty string when there's no PO line for it.
+- po_quote: the exact PO line (or private quote line) it's measured against, copied as written, up to about 25 words, with its quantity if it has one. Empty string when there's no PO line for it.
 - extra: the extra written as a PO line for a revised PO, e.g. "Disconnect, store and reconnect downlight x2". Empty for line_not_done and unclear.
 - key: a short stable slug for the issue, item then problem, e.g. "garage-wall-lights-not-on-po", "gpo-over-allowance", "second-fuse-pull". If the same issue is in the last check's flags, use the same key.
 - what: one short line the way a sparky would say it to his boss: "4 double GPOs in the gym, PO allows 3", "TV point and data point in the master, not on the PO", "Sat dish not going back, keep it off the invoice". No em dashes.
@@ -678,6 +733,7 @@ For every entry, quote the note's own words exactly as written (typos and all, u
       'TASK DESCRIPTION:\n' + strip(job.desc || '(none)'),
       job.quoteDesc ? 'QUOTE DESCRIPTION:\n' + strip(job.quoteDesc) : '',
       'BOOKINGS: ' + (job.sched && job.sched.length ? job.sched.join(' | ') : 'no booking notes'),
+      quotesText(job),
     ].filter(Boolean).join('\n\n');
     const notesBlock = 'NOTES ON THE TASK (newest first):\n' + (strip(noteTxt) || '(none)');
     const mine = s.notes ? 'ETHAN\'S NOTES FOR THIS CHECK:\n' + strip(s.notes) : '';
@@ -687,6 +743,30 @@ For every entry, quote the note's own words exactly as written (typos and all, u
     const sq = t => String(t || '').replace(/\s+/g, '');
     job.fp = hashOf([sq(job.desc), pdfs.map(p => p.id + ':' + p.size).join(','), (job.notes || []).map(n => sq(n.when + n.who + n.text)).join('|')].join('#'));
     return { head, notesBlock, mine, pdfs, trim: tr, key: hashOf([head, notesBlock, mine, pdfs.map(p => p.id + ':' + p.size).join(','), S().model, S().mode, S().poAs, PV].join('|')) };
+  }
+  const quotesText = job => (job.quotes || []).map(q => 'PRIVATE QUOTE JN ' + q.jn + ' (' + [q.status && 'status ' + q.status.toLowerCase(), q.acc && 'customer ' + q.acc.toLowerCase(), q.total ? 'total $' + q.total + ' ex GST' : ''].filter(Boolean).join(', ') + '): ' + q.name +
+    '\nQuote wording:\n' + strip(q.desc || '(none)') + '\nQuote lines:\n' + (q.lines || '(none)')).join('\n\n');
+  // 0.3.0 (Ethan 9/12: "I don't want every alert reset to check again with the last build"): whether a job needs checking
+  // again goes off what's ON the job only: its notes, the PO PDFs, its description, its quotes and Ethan's notes for the
+  // check. A new version, a prompt change, a model change or how the notes get tidied never mark a job changed. (Bookings
+  // aren't in it either: the calendar window moves every day, so they'd mark jobs changed with nothing new on them.)
+  function ckey(job) {
+    const s = peek(job.wrid), sq = t => String(t || '').replace(/\s+/g, '');
+    const qh = job.qErr ? (s.qh || '') : quotesHash(job);
+    return hashOf([sq(job.desc), sq(job.quoteDesc), poPdfs(job).map(p => p.id + ':' + p.size).join(','), (job.notes || []).map(n => sq(n.when + n.who + n.text)).join('|'), qh, sq(s.notes)].join('#'));
+  }
+  const quotesHash = job => hashOf((job.quotes || []).map(q => q.id + ':' + String(q.status + q.acc + q.desc + q.lines).replace(/\s+/g, '')).join('|'));
+  const MON = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+  // AroFlo's note heading ("25 November 2026 4:03pm"), else a d/m/yyyy date
+  const noteTime = n => { const m = /(\d{1,2}) ([a-z]{3})[a-z]* (\d{4})(?:\s+(\d{1,2}):(\d{2})\s*([ap]m))?/i.exec(n.whenFull || n.when || '');
+    if (m && MON[m[2].toLowerCase()] != null) { let h = m[4] ? +m[4] % 12 : 0; if (m[6] && /pm/i.test(m[6])) h += 12; return new Date(+m[3], MON[m[2].toLowerCase()], +m[1], h, m[5] ? +m[5] : 0).getTime(); }
+    return dateOf(n.whenFull || n.when); };
+  // a job checked before 0.3.0 has no content key yet: it's changed only if a note or a PO PDF came in after that check,
+  // else its result carries straight over
+  function sinceCheck(job) {
+    const s = peek(job.wrid), at = s.res && s.res.at; if (!at) return true;
+    const day = 864e5;
+    return (job.notes || []).some(n => { const t = noteTime(n); return t && t > at + (/:\d\d/.test(n.whenFull || '') ? 0 : day); }) || (job.pdfs || []).some(p => p.ts && p.ts > at);
   }
   const known = job => { const r = peek(job.wrid).res; return r && r.findings && r.findings.length ? 'FLAGS FROM THE LAST CHECK (use the same key if it\'s the same issue):\n' + r.findings.map(f => '- ' + f.key + ': ' + f.what).join('\n') : ''; };
 
@@ -698,7 +778,7 @@ For every entry, quote the note's own words exactly as written (typos and all, u
     const ctx = job.ctx !== undefined ? job.ctx : null;
     const t0 = Date.now(); const meta = { mode: o.mode, model: o.model, poAs: o.poAs, steps: [] };
     const po = await poParts(job, o.poAs);
-    const poHead = { type: 'text', text: po.length ? 'PO LINES FROM THE PDFs ON THE TASK (newest first):' : 'No PO PDF found on the task, go off the task description for the PO.' };
+    const poHead = { type: 'text', text: po.length ? 'PO LINES FROM THE PDFs ON THE TASK (newest first):' : (job.quotes || []).length && !hasPo(job) ? 'No builder PO: this is a private job, the private quote above is the scope.' : 'No PO PDF found on the task, go off the task description for the PO.' };
     const tail = [ctxText(ctx) ? 'TODOIST CONTEXT (Ethan\'s job tracker card, its comments and his open follow ups; site notes win where they disagree):\n' + strip(ctxText(ctx)) : 'TODOIST CONTEXT: none found for this job.', inp.mine, known(job)].filter(Boolean).join('\n\n');
     let content;
     if (o.mode == 'two') {
@@ -727,12 +807,17 @@ For every entry, quote the note's own words exactly as written (typos and all, u
       if (!fieldNotes(job).length && !s.notes) throw new Error('No notes from the lads yet, nothing to check against');
       say('Reading the Todoist card and follow ups…');
       try { job.ctx = await tdContext(job); } catch (e) { job.ctx = null; }
+      // a quote the card names (a job and its private extras quote) comes in too, and is kept for next time
+      const more = cardQuoteJns(job).filter(n => !(s.qjn || []).includes(n));
+      if (more.length) { s.qjn = (s.qjn || []).concat(more).slice(0, 4); touch(job.wrid); await loadQuotes(job); }
       const inp = inputOf(job);
-      if (!force && s.res && s.key == inp.key) { say(''); job.busy = false; return draw(job.wrid); }
+      if (!force && s.res && s.ck && s.ck == ckey(job)) { say(''); job.busy = false; return draw(job.wrid); }
       say('Checking the PO against the notes (' + S().model + (S().mode == 'two' ? ', two step' : '') + ')…');
-      s.res = await runCheck(job); s.key = inp.key; s.jn = job.jn; s.fp = job.fp; touch(job.wrid);
+      s.res = await runCheck(job); s.key = inp.key;
+      if (!job.qErr) s.qh = quotesHash(job);
+      s.ck = ckey(job); s.jn = job.jn; s.fp = job.fp; touch(job.wrid);
       job.msg = '';
-      tagCal();
+      tagCal(); syncAlert(job).catch(() => {});
     } catch (e) { job.err = String(e.message || e); job.msg = ''; }
     job.busy = false; draw(job.wrid); drawBtn();
   }
@@ -748,7 +833,8 @@ For every entry, quote the note's own words exactly as written (typos and all, u
     if (!j.loaded) return s.res ? 'ok?' : 'unknown';
     if (!fieldNotes(j).length && !s.notes) return 'none';
     if (!s.res || !s.res.findings) return 'new';
-    if (s.key != inputOf(j).key) return 'changed';
+    if (!s.ck) { if (sinceCheck(j)) return 'changed'; inputOf(j); if (!j.qErr) s.qh = quotesHash(j); s.ck = ckey(j); touch(j.wrid); }
+    else if (s.ck != ckey(j)) return 'changed';
     return s.res.findings.some(f => f.level == 'check' && stateOfFinding(j, f).s == 'open') ? 'check' : 'ok';
   }
 
@@ -801,7 +887,7 @@ For every entry, quote the note's own words exactly as written (typos and all, u
         await fsSet(job.jn, k, { s: code, at: Date.now(), fp: job.fp, fu: code == 'g' ? fu : (sv && sv.v.fu) || null, w: f.what.slice(0, 80) });
       }
     } catch (e) { job.err = 'Couldn\'t save that to Todoist: ' + (e.message || e); }
-    job.busy = false; draw(job.wrid); drawBtn(); tagCal();
+    job.busy = false; draw(job.wrid); drawBtn(); tagCal(); syncAlert(job).catch(() => {});
   }
 
   // ---------- the list ----------
@@ -825,20 +911,21 @@ For every entry, quote the note's own words exactly as written (typos and all, u
       await pool(ids, 5, async w => {
         let d; try { d = await details(w); } catch (er) { fails++; return; } n++;
         if (n % 5 == 0) { scanMsg = 'Reading booked tasks, ' + n + ' of ' + ids.length + '…'; drawAll(); }
-        if (!hasPo(d)) return;
+        // a builder PO, or a private quote (0.3.0)
+        if (!hasPo(d) && !d.quoteDesc && !(peek(w).qjn || []).length && !(await quotesByJn(d.jn).catch(() => [])).length) return;
         if (!s.invoiced && /invoic|archiv/i.test(d.status)) return;
         const b = by[w], old = JOBS.find(j => j.wrid == w), dates = [...b.dates].sort();
         found.push(Object.assign(old || {}, d, { dates, last: dates.filter(x => x <= today).pop() || '', next: dates.find(x => x >= today) || '', staff: [...b.staff], sched: [...new Set(b.sched)] }));
       });
       JOBS = found;
-      scanMsg = 'Reading the lads\' notes on ' + JOBS.length + ' PO jobs…'; drawAll();
+      scanMsg = 'Reading the lads\' notes on ' + JOBS.length + ' PO and quote jobs…'; drawAll();
       await pool(JOBS.filter(j => !j.loaded || Date.now() - j.loaded > 5 * 60e3), 5, j => loadJob(j).catch(e => { j.err = e.message; }));
       await fsLoad(true);
       JOBS.forEach(j => { inputOf(j); const x = st(j.wrid); x.seen = Date.now(); x.jn = j.jn; x.fp = j.fp; touch(j.wrid); });
       checkFollowUps().then(() => { drawAll(); drawBtn(); tagCal(); }).catch(() => {});
       sortJobs();
       const f = JOBS.filter(j => stateOf(j) == 'flag').length, todo = JOBS.filter(j => /new|changed/.test(stateOf(j))).length;
-      scanMsg = JOBS.length + ' PO job' + (JOBS.length == 1 ? '' : 's') + ' booked from ' + s.back + ' days back to ' + s.ahead + ' ahead. ' + (f ? f + ' flagged. ' : '') + (todo ? todo + ' to check.' : 'Nothing new to check.') + (fails ? ' Couldn\'t read ' + fails + ' task' + (fails == 1 ? '' : 's') + ', hit Refresh.' : '') + (fsErr ? ' Flag states: ' + fsErr : '');
+      scanMsg = JOBS.length + ' PO or quote job' + (JOBS.length == 1 ? '' : 's') + ' booked from ' + s.back + ' days back to ' + s.ahead + ' ahead. ' + (f ? f + ' flagged. ' : '') + (todo ? todo + ' to check.' : 'Nothing new to check.') + (fails ? ' Couldn\'t read ' + fails + ' task' + (fails == 1 ? '' : 's') + ', hit Refresh.' : '') + (fsErr ? ' Flag states: ' + fsErr : '');
       tagCal();
     } catch (e) { scanMsg = 'Couldn\'t read the jobs: ' + (e.message || e); }
     scanning = false; drawAll(); drawBtn();
@@ -846,7 +933,7 @@ For every entry, quote the note's own words exactly as written (typos and all, u
   const ORDER = { flag: 0, busy: 1, changed: 2, new: 3, check: 4, ok: 5, 'ok?': 5, unknown: 6, none: 7 };
   const sortJobs = () => JOBS.sort((a, b) => (ORDER[stateOf(a)] - ORDER[stateOf(b)]) || ((a.last || a.next) > (b.last || b.next) ? -1 : 1));
   async function loadJob(job) {
-    const [n, d] = await Promise.all([notes(job.code).catch(e => { job.nErr = e.message; return []; }), docs(job.code).catch(e => { job.dErr = e.message; return []; })]);
+    const [n, d] = await Promise.all([notes(job.code).catch(e => { job.nErr = e.message; return []; }), docs(job.code).catch(e => { job.dErr = e.message; return []; }), loadQuotes(job).catch(() => [])]);
     job.notes = n; job.pdfs = d; job.loaded = Date.now();
   }
   async function checkAll() {
@@ -951,7 +1038,11 @@ For every entry, quote the note's own words exactly as written (typos and all, u
 #ecpo .fnd.chk{border-color:#f0c48a;background:#fffaf2}#ecpo .fnd.chk .fl{background:${AMBER}}#ecpo .fnd.chk b{color:#7a4a00}
 #ecpo .fnd.dim{opacity:.5;filter:grayscale(.7)}
 #ecpo .fnd .t{flex:1;min-width:0}#ecpo .fnd .q{font-size:12.5px;color:#333;margin-top:3px}#ecpo .fnd .stt{font-size:12px;color:#555;margin-top:3px;font-style:italic}
-#ecpo .fnd .row{margin-top:6px}#ecpo .btn.on{background:${GREY};color:#fff;border-color:${GREY}}`;
+#ecpo .fnd .row{margin-top:6px}#ecpo .btn.on{background:${GREY};color:#fff;border-color:${GREY}}
+#ecpo .fold{margin:8px 0 12px}#ecpo .fh{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;background:#f1efed;cursor:pointer;user-select:none;font-size:14px}
+#ecpo .fh b{flex:1}#ecpo .fh .n{background:#fff;border-radius:10px;padding:1px 8px;font-weight:700;font-size:12px}
+#ecpo .fold.flag .fh{background:#fde3e2;color:${RED}}#ecpo .fold.check .fh{background:#fdeedb;color:#7a4a00}#ecpo .fold.new .fh{background:#e6eefb;color:#1f4a8a}
+#ecpo .fold.ok .fh{background:#e8f5ec;color:#21703b}#ecpo .fold .card{margin-left:6px}#ecpo .in.find{width:170px;margin:0;padding:5px 8px}`;
   let P = null, open = {}, showSet = false;
 
   // ---------- phones (same as Solar orders and Job packs) ----------
@@ -1027,21 +1118,48 @@ For every entry, quote the note's own words exactly as written (typos and all, u
     if (!JOBS.length) await scan();
     const el = P && P.querySelector('.card[data-w="' + w + '"]'); if (el) el.scrollIntoView({ block: 'start' }); else drawAll();
   }
+  // 0.3.0 (Ethan 9/12: "I've got to scroll through all 53 to get down to the checks"): the jobs go in folders, each with
+  // its count, opened or folded with a tap (remembered), empty ones hidden. A search box finds a JN or street across all.
+  const FOLDERS = [['flag', 'Flags'], ['check', 'Check'], ['new', 'New changes'], ['sorting', 'Sorting'], ['ok', 'OK'], ['none', 'No site notes yet']];
+  const FOLD_DEF = { sorting: true, ok: true, none: true };
+  const folded = k => { const f = GM_getValue('fold', {}); return k in f ? !!f[k] : !!FOLD_DEF[k]; };
+  const hasSorting = j => { const r = peek(j.wrid).res; return !!(r && r.findings && r.findings.some(f => /^sorting/.test(stateOfFinding(j, f).s))); };
+  function bucketOf(j) {
+    const x = stateOf(j);
+    if (x == 'flag') return 'flag';
+    if (x == 'check') return 'check';
+    if (x == 'new' || x == 'changed' || x == 'busy') return 'new';
+    if (x == 'none' || x == 'unknown') return 'none';
+    return hasSorting(j) ? 'sorting' : 'ok';
+  }
+  let findQ = '';
+  const matches = j => { const q = clean(findQ).toLowerCase(); if (!q) return true; return (j.jn + ' ' + street(j) + ' ' + (j.name || '') + ' ' + (j.custOn || '')).toLowerCase().includes(q); };
+  function listHtml() {
+    const todo = JOBS.filter(j => /new|changed/.test(stateOf(j))).length;
+    const by = {}; JOBS.filter(matches).forEach(j => { (by[bucketOf(j)] = by[bucketOf(j)] || []).push(j); });
+    const out = FOLDERS.filter(([k]) => (by[k] || []).length).map(([k, t]) => {
+      const list = by[k], f = folded(k) && !clean(findQ);
+      const btn = k == 'new' && todo ? `<button class="btn sm" data-a="all" ${runAll || scanning ? 'disabled' : ''}>${runAll ? 'Checking…' : 'Check all (' + todo + ')'}</button>` : '';
+      return `<div class="fold ${k}"><div class="fh" data-a="fold" data-k="${k}"><span>${f ? '▸' : '▾'}</span><b>${esc(t)}</b><span class="n">${list.length}</span>${btn}</div>` +
+        (f ? '' : list.map(j => `<div class="card ${stateOf(j)}" data-w="${esc(j.wrid)}">${cardHtml(j)}</div>`).join('')) + '</div>';
+    }).join('');
+    return out || (scanning ? '' : '<div class="msg">' + (clean(findQ) ? 'Nothing matches that.' : 'Nothing to show.') + '</div>');
+  }
+  function drawList() { if (!P) return; const l = P.querySelector('.lst'); if (!l) return drawAll(); const y = P.querySelector('.bd').scrollTop; l.innerHTML = listHtml(); P.querySelector('.bd').scrollTop = y; }
   function drawAll() {
     if (!P) return;
     const s = S(), y = P.querySelector('.bd') ? P.querySelector('.bd').scrollTop : 0;
-    const shown = JOBS.filter(j => !s.onlyFlag || stateOf(j) == 'flag');
-    const todo = JOBS.filter(j => /new|changed/.test(stateOf(j))).length;
     P.innerHTML = `<div class="hd"><b>PO check</b><label><input type="number" min="0" max="90" data-set="back" value="${s.back}"> days back</label><label><input type="number" min="0" max="60" data-set="ahead" value="${s.ahead}"> ahead</label>
-<label><input type="checkbox" data-set="onlyFlag" ${s.onlyFlag ? 'checked' : ''}> flagged only</label>
-<button class="btn" data-a="all" ${runAll || scanning || !todo ? 'disabled' : ''}>${runAll ? 'Checking…' : 'Check new (' + todo + ')'}</button><button class="btn grey" data-a="scan" ${scanning ? 'disabled' : ''}>Refresh</button><button class="btn grey" data-a="set">Settings</button><button class="btn grey" data-a="close">✕</button></div>
+<input class="in find" data-q="1" placeholder="Find a JN or street" value="${esc(findQ)}">
+<button class="btn grey" data-a="scan" ${scanning ? 'disabled' : ''}>Refresh</button><button class="btn grey" data-a="set">Settings</button><button class="btn grey" data-a="close">✕</button></div>
 <div class="bd">${showSet ? setHtml() : ''}<div class="msg">${esc(scanMsg)} <span class="sub">AI this month ${money(monthCost())} USD</span></div>
-${shown.map(j => `<div class="card ${stateOf(j)}" data-w="${esc(j.wrid)}">${cardHtml(j)}</div>`).join('') || (scanning ? '' : '<div class="msg">Nothing to show.</div>')}</div>`;
+<div class="lst">${listHtml()}</div></div>`;
     P.querySelector('.bd').scrollTop = y;
   }
   function draw(w) {
     if (!P) return; const el = P.querySelector('.card[data-w="' + w + '"]'); const job = JOBS.find(j => j.wrid == w);
     if (!el || !job) return drawAll();
+    const box = el.closest('.fold'); if (box && !box.classList.contains(bucketOf(job))) return drawList();
     const y = P.querySelector('.bd').scrollTop; el.className = 'card ' + stateOf(job); el.innerHTML = cardHtml(job); P.querySelector('.bd').scrollTop = y;
   }
   function setHtml() {
@@ -1054,6 +1172,7 @@ AI <select class="in" data-set="model">${[['opus', 'Opus 5.5 at medium (default)
 How <select class="in" data-set="mode">${[['one', 'One step: the AI reads the notes itself'], ['two', 'Two step: Haiku lists what\'s on site first']].map(([k, t]) => `<option value="${k}" ${k == s.mode ? 'selected' : ''}>${t}</option>`).join('')}</select>
 Office staff, their notes are context not site notes (comma between names) <input class="in" data-set="office" value="${esc(s.office)}">
 <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-set="invoiced" ${s.invoiced ? 'checked' : ''}> Include invoiced and archived tasks</label>
+${IN_HUB ? `<div class="sub">Checks by itself (jobs EC Notes watch queues): ${esc(GM_getValue('autoNote', '') || 'none yet')}. Today ${money(autoCost())} of $2.00 USD. Tick Runs by itself for EC PO check under Scripts to turn it on.</div>` : ''}
 ${IN_HUB ? '' : `<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-set="trackerSync" ${s.trackerSync ? 'checked' : ''}> Keep the Todoist job tracker up to date when the PC Hub isn't running</label>
 <div class="sub">Tracker sync: ${esc(ts ? (ts.dry ? 'dry run ' : 'last run ') + new Date(ts.at).toLocaleString('en-AU') + ', ' + ts.changed + ' of ' + ts.cards + ' cards changed' : 'not run here yet')}${sb && Date.now() - sb.at < 3 * 60e3 ? ' · standing by, ' + esc(sb.why) : ''}</div>`}
 <div class="row"><button class="btn" data-a="set">Done</button></div></div></div>`;
@@ -1120,6 +1239,7 @@ ${f.extra ? `<div class="sub">For a revised PO: ${esc(f.extra)}</div>` : ''}${ta
     if (a == 'scan') { JOBS.forEach(j => { j.loaded = 0; }); tdLists.at = 0; return scan(); }
     if (a == 'all') return checkAll();
     if (a == 'set') { showSet = !showSet; return drawAll(); }
+    if (a == 'fold') { if (e.target.closest('button')) return; const f = GM_getValue('fold', {}); f[t.dataset.k] = !folded(t.dataset.k); GM_setValue('fold', f); return drawList(); }
     if (!job) return;
     const s = st(job.wrid);
     if (a == 'tog') {
@@ -1137,6 +1257,7 @@ ${f.extra ? `<div class="sub">For a revised PO: ${esc(f.extra)}</div>` : ''}${ta
   }
   function onInput(e) {
     const t = e.target, job = jobOf(t);
+    if (t.dataset.q) { findQ = t.value; return drawList(); }
     if (job && t.dataset.f == 'notes') { st(job.wrid).notes = t.value; touch(job.wrid); }
   }
   function onChange(e) {
@@ -1726,6 +1847,91 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
     if (!IN_HUB && tdToken()) TC.start();
   }
 
+  // ---------- Hub only (0.3.0, the merge with EC Notes watch, Ethan 9/12) ----------
+  // One Hub Link alert per job (id j<JN>, updated in place): major with open flags, minor with only checks. When nothing's
+  // left open (all dismissed or sorted) the alert ticks itself off. Ticked in Hub Link: the job's open flags and checks
+  // go Sorted here. Jobs EC Notes watch queues (a note with extra work in it) get checked by themselves while Runs by
+  // itself is ticked, at most 2 USD of checks a day.
+  const hubOn = () => { try { return IN_HUB && !!hub.auto() && !hub.stopped(); } catch (e) { return false; } };
+  async function syncAlert(job) {
+    if (!IN_HUB || typeof hub.alerts != 'function' || !job || !job.jn) return;
+    const r = peek(job.wrid).res; if (!r || !r.findings) return;
+    const fl = activeFlags(job), ck = r.findings.filter(f => f.level == 'check' && stateOfFinding(job, f).s == 'open');
+    const A = GM_getValue('alerted', {}), a = A[job.jn];
+    if (!fl.length && !ck.length) {
+      if (a && !a.done) { try { await hub.alertTick('j' + job.jn, true); } catch (e) {} A[job.jn] = Object.assign({}, a, { done: true, at: Date.now() }); GM_setValue('alerted', A); }
+      return;
+    }
+    const body = (fl.length ? fl.length + ' flag' + (fl.length == 1 ? '' : 's') + ': ' + fl.map(f => f.what).join('; ') : ck.length + ' to check: ' + ck.map(f => f.what).join('; ')) + (fl.length && ck.length ? ' (+' + ck.length + ' to check)' : '');
+    const level = fl.length ? 'major' : 'minor';
+    if (a && !a.done && a.body == body && a.level == level) return;
+    if (a && a.done && a.body == body) return; // ticked off with nothing new since
+    await hub.alerts([{ id: 'j' + job.jn, level, title: ('PO check ' + job.jn + ' ' + street(job)).slice(0, 60), body: body.slice(0, 240), jn: job.jn, url: job.link ? new URL(job.link, location.origin).href : undefined, renew: true }]);
+    A[job.jn] = { wrid: job.wrid, body, level, done: false, at: Date.now() };
+    const ks = Object.keys(A); if (ks.length > 300) ks.sort((x, y) => A[x].at - A[y].at).slice(0, ks.length - 300).forEach(k => delete A[k]);
+    GM_setValue('alerted', A);
+  }
+  // Ticked in Hub Link: everything still open on that job goes Sorted
+  async function pullTicks() {
+    if (typeof hub.alertState != 'function') return;
+    const A = GM_getValue('alerted', {}), open = Object.keys(A).filter(jn => !A[jn].done);
+    if (!open.length) return;
+    const done = await hub.alertState(open.map(jn => 'j' + jn));
+    let changed = false;
+    for (const jn of open) {
+      if (!done || !done['j' + jn]) continue;
+      const job = jobOfW(A[jn].wrid); const r = job && peek(job.wrid).res;
+      if (r && r.findings) { await fsLoad(true);
+        for (const f of r.findings) { const x = stateOfFinding(job, f).s; if (x == 'open' || /^sorting/.test(x)) { const sv = savedOf(job.jn, f); await fsSet(job.jn, sv ? sv.k : f.key, { s: 's', at: Date.now(), fp: job.fp, fu: (sv && sv.v.fu) || null, w: f.what.slice(0, 80), by: 'ticked in Hub Link' }); } } }
+      A[jn] = Object.assign({}, A[jn], { done: true, at: Date.now() }); changed = true;
+    }
+    if (changed) { GM_setValue('alerted', A); drawBtn(); drawList(); tagCal(); }
+  }
+  // A queued job (from EC Notes watch): its task page gives the task id, then it's checked like any other job
+  async function jobFromQueue(jn, code) {
+    const have = JOBS.find(j => j.jn == jn); if (have) return have;
+    const h = await afText('/ims/Site/Service/workrequest/index.cfm?viewexist=1&wrCoded=' + code);
+    const wrid = (h.match(/data-task-id="(\d+)"/) || [])[1]; if (!wrid) throw new Error('no task id for JN ' + jn);
+    const d = await details(wrid);
+    return Object.assign({}, d, { jn: d.jn || String(jn), dates: [], staff: [], sched: [], last: '', next: '' });
+  }
+  const autoCost = () => { const c = GM_getValue('autoCost', {}), t = ymd(new Date()); return c[t] || 0; };
+  async function takeQueued(jn) { try { const t = await td('GET', 'tasks/' + FLAGS_TASK); const o = fsParse(t && t.description); if (o.q && o.q[jn]) { delete o.q[jn]; await fsWrite(o); } } catch (e) {} }
+  let autoBusy = false;
+  const AUTO_TAB = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  async function autoTick() {
+    if (autoBusy || !hubOn()) return;
+    const l = GM_getValue('autoLease', null); if (l && l.tab != AUTO_TAB && l.until > Date.now()) return;
+    GM_setValue('autoLease', { tab: AUTO_TAB, until: Date.now() + 5 * 60e3 });
+    autoBusy = true;
+    try {
+      await pullTicks().catch(() => {});
+      const o = await fsLoad(true); const q = (o && o.q) || {};
+      const due = Object.keys(q).sort((x, y) => (q[x].at || 0) - (q[y].at || 0)).slice(0, 2);
+      for (const jn of due) {
+        if (!hubOn()) break;
+        if (autoCost() >= 2) { GM_setValue('autoNote', 'Queued checks wait for tomorrow: 2 USD of checks today already'); break; }
+        let job = null;
+        try { job = await jobFromQueue(jn, q[jn].code); } catch (e) { GM_setValue('autoNote', 'JN ' + jn + ': ' + String(e.message || e).slice(0, 100)); await takeQueued(jn); continue; }
+        if (!job.loaded || Date.now() - job.loaded > 60e3) await loadJob(job);
+        if (!hasPo(job) && !(job.quotes || []).length) { await takeQueued(jn); continue; } // no PO and no quote: nothing to check against
+        const before = monthCost();
+        await check(job);
+        const c = GM_getValue('autoCost', {}), t = ymd(new Date()); c[t] = (c[t] || 0) + Math.max(0, monthCost() - before); Object.keys(c).forEach(k => { if (k < ymd(new Date(Date.now() - 7 * 864e5))) delete c[k]; }); GM_setValue('autoCost', c);
+        // a hiccup (AroFlo or the AI) gets 3 goes before the job comes off the queue; no notes yet comes off straight away
+        const tries = GM_getValue('qTries', {}); tries[jn] = (tries[jn] || 0) + 1; GM_setValue('qTries', tries);
+        if (job.err && !/No notes/.test(job.err) && tries[jn] < 3) { GM_setValue('autoNote', 'JN ' + jn + ' will be tried again: ' + job.err.slice(0, 80)); continue; }
+        delete tries[jn]; GM_setValue('qTries', tries);
+        await takeQueued(jn);
+        GM_setValue('autoNote', 'Checked JN ' + jn + ' by itself (' + (job.err ? 'problem: ' + job.err.slice(0, 80) : 'from a note with extra work in it') + ')');
+      }
+    } finally { autoBusy = false; GM_setValue('autoLease', null); }
+  }
+  if (IN_HUB) {
+    setTimeout(() => autoTick().catch(() => {}), 15000); setInterval(() => autoTick().catch(() => {}), 2 * 60e3);
+    try { GM_registerMenuCommand('Check queued jobs now', () => { GM_setValue('autoLease', null); autoTick().catch(() => {}); }); } catch (e) {}
+  }
+
   // ---------- test hooks for Claude (Tampermonkey only): read only, nothing here runs by itself ----------
   if (!IN_HUB) {
     // a past job by JN, loaded like a calendar job
@@ -1733,7 +1939,9 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       const r = (await taskSearch(String(jn), 'JobNo')).find(x => x.jn == String(jn)); if (!r || !r.href) throw new Error('JN ' + jn + ' not found');
       const h = await afText(r.href); const wrid = (h.match(/data-task-id="(\d+)"/) || [])[1]; if (!wrid) throw new Error('no task id for JN ' + jn);
       const d = await details(wrid); const job = Object.assign({}, d, { dates: [], staff: [], sched: [], last: '', next: '' });
-      await loadJob(job); try { job.ctx = await tdContext(job); } catch (e) { job.ctx = null; } return job;
+      await loadJob(job); try { job.ctx = await tdContext(job); } catch (e) { job.ctx = null; }
+      job.qjnExtra = cardQuoteJns(job); if (job.qjnExtra.length) await loadQuotes(job);
+      return job;
     }
     const T = W.__ecPoT = W.__ecPoT || {};
     W.ecPoCheck = { scan, jobs: () => JOBS, st, check, checkAll, details, notes, docs, poPdfs, inputOf, activeFlags, flagged, builderText, stateOf, toggle, tagCal, fsLoad, stateOfFinding, version: VER,
@@ -1742,7 +1950,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       test: async (jns, o) => { o = o || {}; const out = {};
         await pool([].concat(jns), o.at || 2, async jn => { const k = jn + ':' + (o.tag || o.mode || 'one'); T[k] = { busy: true, at: Date.now() };
           try { const job = await jobByJn(jn); if (o.noCtx) job.ctx = null; const r = await runCheck(job, Object.assign({}, o, { model: o.model ? (MODELS[o.model] || o.model) : undefined }));
-            T[k] = { jn, level: r.level, flags: r.findings.filter(f => f.level == 'flag').map(f => f.key + ' | ' + f.kind + ' | ' + f.what + ' | N: ' + f.note_quote.slice(0, 80) + ' | P: ' + f.po_quote.slice(0, 60)), checks: r.findings.filter(f => f.level == 'check').map(f => f.key + ' | ' + f.kind + (f.approved ? ' (ok\'d)' : '') + ' | ' + f.what), ok: r.ok, summary: r.summary, cost: +r.cost.toFixed(4), sec: Math.round(r.ms / 1000), steps: r.meta.steps.map(s => ({ m: s.model.replace('claude-', ''), cost: +s.cost.toFixed(4), sec: Math.round(s.ms / 1000), in: s.usage.in, out: s.usage.out, cw: s.usage.cw, cr: s.usage.cr, stop: s.stop, tries: s.tries, format: s.format })), trim: r.trim, facts: o.mode == 'two' ? r.meta.facts : undefined };
+            T[k] = { jn, pdfs: poPdfs(job).map(p => p.name.slice(0, 50)), quotes: (job.quotes || []).map(q => q.jn + ' ' + q.status + ' ' + q.acc), hasPo: hasPo(job), level: r.level, flags: r.findings.filter(f => f.level == 'flag').map(f => f.key + ' | ' + f.kind + ' | ' + f.what + ' | N: ' + f.note_quote.slice(0, 80) + ' | P: ' + f.po_quote.slice(0, 60)), checks: r.findings.filter(f => f.level == 'check').map(f => f.key + ' | ' + f.kind + (f.approved ? ' (ok\'d)' : '') + ' | ' + f.what), ok: r.ok, summary: r.summary, cost: +r.cost.toFixed(4), sec: Math.round(r.ms / 1000), steps: r.meta.steps.map(s => ({ m: s.model.replace('claude-', ''), cost: +s.cost.toFixed(4), sec: Math.round(s.ms / 1000), in: s.usage.in, out: s.usage.out, cw: s.usage.cw, cr: s.usage.cr, stop: s.stop, tries: s.tries, format: s.format })), trim: r.trim, facts: o.mode == 'two' ? r.meta.facts : undefined };
           } catch (e) { T[k] = { jn, err: String(e.message || e) }; } out[k] = T[k]; });
         return Object.keys(out); },
       // the raw model call on a past job with the old settings, to see why big jobs broke (stop reason and tokens)
@@ -1756,6 +1964,6 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       results: () => T, _t: { trimNotes, poWorks, splitEmail, noteHtmlText, stateOfFinding, savedOf, fsParse } };
   }
 
-  if (document.readyState == 'complete') mount(); else addEventListener('load', mount);
+  if (/\/Calendar\//i.test(location.pathname)) { if (document.readyState == 'complete') mount(); else addEventListener('load', mount); }
 })();
 })();
