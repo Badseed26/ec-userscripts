@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EC PO check
 // @namespace    ec
-// @version      0.2.8
+// @version      0.2.9
 // @description  PO check button on the AroFlo calendar: reads the builder's PO against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts what it finds into Flag (costs money, needs you), Check (worth a look) and OK, each with the note and PO line it's based on. Dismiss, Sorting and Sorted per flag, shared across PC and phone. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running. Read only on AroFlo.
 // @match        https://office.aroflo.com/ims/Site/Calendar/*
 // @grant        GM_xmlhttpRequest
@@ -43,9 +43,9 @@
   const W = !IN_HUB && typeof unsafeWindow != 'undefined' ? unsafeWindow : window;
   if (W.__ecPo || window.top !== window.self) return;
   W.__ecPo = 1;
-  const VER = '0.2.8';
+  const VER = '0.2.9';
   // bump PV only when the prompt or the check's input changes, so a script update doesn't mark every job as changed
-  const PV = 'p3';
+  const PV = 'p4';
 
   const ORANGE = '#e8731a', GREY = '#4a4541', RED = '#c8201e', AMBER = '#b86e00';
   const FU = '6hfHcM9Gf74fgcJw';          // Todoist: WRE follow ups
@@ -473,6 +473,7 @@ HOW AMBROSE POs WORK (read this carefully, it's where most false flags come from
 - Solar remove and reinstall lines ("Remove, store and reinstall solar panels - including testing 24 EA") are paid per panel. More panels taken off and put back than the PO count is over the allowance. Fewer is fine.
 - Disconnect, store and reconnect lines are paid per item: GPOs, switches, lights, fans, data and TV points, smoke alarms, sensors, spotlights, exhaust fans. Count them against the PO by item type and room. A double GPO is one GPO. A 3 gang switch plate is one switch.
 - "Isolate, disconnect and store X" plus "Reconnect X" for the same item is one item done in two visits, not two items.
+- Each line's own count is its own limit. When the disconnect line and the reconnect line for the same item have different counts (disconnect 4 switches, reconnect 2), reconnecting more than the reconnect count is over_allowance, even though the disconnect line allows more.
 - "Double site visit for isolation and reconnection" covers one iso visit and one fit off visit. Hourly labour allowances ("Electrician Labour Rate Allowance ... 3 hrs", "minor repairs and multiple site visits") cover that work up to the hours. Minimum charge call out lines cover the call outs. Preliminaries, delivery fees, waste and site clean lines don't cover electrical items.
 - "Supply new and install" is different from "disconnect and reconnect". Supplying a new item where the PO says reconnect (or the reverse) is a different item. A hardwired smoke alarm where the PO says battery operated is a dearer item.
 - One street pole fuse pull and shroud line covers one pull and one reinstate. Extra pulls for scaffolders or edge protection, or a wasted trip when they didn't turn up, are extra visits.
@@ -1477,7 +1478,11 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       const lines = list.filter(j => cache[j.jn]).sort((a, b) => b.jn - a.jn).map(j => ('JN ' + j.jn + ' | ' + j.addr + ' | ' + (cache[j.jn].nums || []).map(x => x[0] + ' ' + x[1]).join(', ')).trim());
       let s; while ((s = 'Phone list EC Tracker Sync ' + env.ver + ', ' + lines.length + ' jobs, updated ' + stamp() + '\n' + lines.join('\n')).length > 15000) lines.pop();
       const keep = {}; list.forEach(j => { if (cache[j.jn]) keep[j.jn] = cache[j.jn]; }); env.put('cache', keep);
-      if (!dry) await td('POST', 'tasks/' + PHONE_TASK, { description: s });
+      if (!dry) {
+        // the PC Hub's older module (0.2) keeps its claim on the top line: leave a fresh one there, or Chrome can't see it's working
+        try { const t = await td('GET', 'tasks/' + PHONE_TASK); const m = String(t && t.description || '').split('\n')[0].match(/\s*\|\s*sync \w+ [\w-]+ (\d{10,})\s*$/); if (m && Date.now() - +m[1] < ALIVE_MS) { const l = s.split('\n'); l[0] += m[0]; s = l.join('\n'); } } catch (e) {}
+        await td('POST', 'tasks/' + PHONE_TASK, { description: s });
+      }
       return lines.length;
     }
 
