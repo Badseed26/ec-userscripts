@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EC PO check
 // @namespace    ec
-// @version      0.2.7
+// @version      0.2.8
 // @description  PO check button on the AroFlo calendar: reads the builder's PO against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts what it finds into Flag (costs money, needs you), Check (worth a look) and OK, each with the note and PO line it's based on. Dismiss, Sorting and Sorted per flag, shared across PC and phone. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running. Read only on AroFlo.
 // @match        https://office.aroflo.com/ims/Site/Calendar/*
 // @grant        GM_xmlhttpRequest
@@ -43,9 +43,9 @@
   const W = !IN_HUB && typeof unsafeWindow != 'undefined' ? unsafeWindow : window;
   if (W.__ecPo || window.top !== window.self) return;
   W.__ecPo = 1;
-  const VER = '0.2.7';
+  const VER = '0.2.8';
   // bump PV only when the prompt or the check's input changes, so a script update doesn't mark every job as changed
-  const PV = 'p2';
+  const PV = 'p3';
 
   const ORANGE = '#e8731a', GREY = '#4a4541', RED = '#c8201e', AMBER = '#b86e00';
   const FU = '6hfHcM9Gf74fgcJw';          // Todoist: WRE follow ups
@@ -476,6 +476,7 @@ HOW AMBROSE POs WORK (read this carefully, it's where most false flags come from
 - "Double site visit for isolation and reconnection" covers one iso visit and one fit off visit. Hourly labour allowances ("Electrician Labour Rate Allowance ... 3 hrs", "minor repairs and multiple site visits") cover that work up to the hours. Minimum charge call out lines cover the call outs. Preliminaries, delivery fees, waste and site clean lines don't cover electrical items.
 - "Supply new and install" is different from "disconnect and reconnect". Supplying a new item where the PO says reconnect (or the reverse) is a different item. A hardwired smoke alarm where the PO says battery operated is a dearer item.
 - One street pole fuse pull and shroud line covers one pull and one reinstate. Extra pulls for scaffolders or edge protection, or a wasted trip when they didn't turn up, are extra visits.
+- A trip made to suit the job's timing (cutting out the switches and GPOs before the painters, coming back once another trade has finished) is an extra visit when the PO's visits are already used, even when a WRE note says "we want" or "we'll" do it that way. It's how the job had to be done, not WRE's own choice, so Ethan still wants it flagged unless it's been sorted.
 - A "PS PO" is a provisional sum. Ethan invoices it at the agreed figure.
 - Owners and builders change their minds: an item the owner doesn't want back, or one the roofers already did, means that PO line wasn't done.
 
@@ -1200,6 +1201,8 @@ ${f.extra ? `<div class="sub">For a revised PO: ${esc(f.extra)}</div>` : ''}${ta
         return { when: hs[0] || '', who: hs[1] || '', text, ts: noteTs(hs[0] || ''), key: hash((hs[0] || '') + '|' + (hs[1] || '') + '|' + text) };
       }).filter(n => n.text);
     }
+    // two copies of the same note match on their first 100 letters and numbers, whatever the spacing or line breaks
+    const noteKey = t => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 100);
     const noteComment = n => ('Note ' + noteWhen(n.when) + (n.who ? ', ' + n.who : '') + ': ' + (n.text.length > NOTE_MAX ? n.text.slice(0, NOTE_MAX) + '...' : n.text)).slice(0, 1900);
 
     // ---------- Todoist ----------
@@ -1213,6 +1216,9 @@ ${f.extra ? `<div class="sub">For a revised PO: ${esc(f.extra)}</div>` : ''}${ta
       for (const m of head.matchAll(/\bJN\s?(\d{4,5})\b/g)) s.add(m[1]);
       const bare = head.match(/^\s*(\d{4,5})\s*\|/); if (bare) s.add(bare[1]);
       return [...s]; };
+    // for new cards only: a hand-made card with the job number in its title ("9585 | no PO | ...") counts as that job's
+    // card too, so it never gets a twin (the sync leaves a card like that alone otherwise)
+    const cardedOn = t => { const j = jnsOn(t); if (j.length) return j; const m = String(t.content || '').match(/^\s*(?:JN\s?)?(\d{4,5})\s*\|/); return m ? [m[1]] : []; };
 
     // ---------- the lock and the shared state (one Todoist task: * Tracker sync lock) ----------
     // lock: <dev> <id> <ms> | last: pc-hub <ms> | chrome <ms> | phone <ms> | request: <ms> <dry|run> <dev|any> | done: ... | state: {json}
@@ -1264,6 +1270,11 @@ ${f.extra ? `<div class="sub">For a revised PO: ${esc(f.extra)}</div>` : ''}${ta
     }
     // Who should be running: the PC Hub always; Chrome only while the PC Hub hasn't run in 75 min; the phone only while
     // neither has.
+    // The PC Hub's older module (EC Tracker Sync 0.2) doesn't write the lock task: it claims the phone list's top line
+    // ("... | sync PC pc-ab12cd <ms>"). Till the PC Hub has this version, that claim counts as the PC Hub running.
+    async function legacyPc() {
+      try { const t = await td('GET', 'tasks/' + PHONE_TASK); const m = String(t && t.description || '').split('\n')[0].match(/\|\s*sync PC [\w-]+ (\d{10,})\s*$/); return m ? +m[1] : 0; } catch (e) { return 0; }
+    }
     const myTurn = o => env.dev === 'pc-hub' || (Date.now() - (o.last['pc-hub'] || 0) > ALIVE_MS && (env.dev === 'chrome' || Date.now() - (o.last.chrome || 0) > ALIVE_MS));
 
     // ---------- one job: what AroFlo says now ----------
@@ -1339,8 +1350,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       const jns = jnsOn(card); if (!jns.length) return { card: card.id, skip: 'no JN on the card' };
       const ds = await Promise.all(jns.map(j => jobData(j)));
       if (ds.every(d => d.missing)) return { card: card.id, jn: jns.join('/'), skip: 'not in AroFlo' };
-      const p = partsOf(ds); const key = jns.join('+'); const prev = S[key] || {}; const old = prev.f ? prev : null;
-      const f = hash([p.st, p.bk, p.inv.join(','), p.pos.join(',')].join('|'));
+      const p = partsOf(ds); const key = jns.join('+'); const prev = S[key] || {}; const old = prev.st != null ? prev : null;
       const L = String(card.description || '').split('\n');
       const head2 = headerFor(L[0], ds); const line = dataLine(p, ds);
       const rest = L.slice(1).filter(l => !isData(l));
@@ -1391,14 +1401,18 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       const latest = all.length ? all[all.length - 1].ts : 0;
       // kept short, it all lives in one Todoist description: bookings as a hash, empty lists and a story mark that
       // matches the notes mark left out
-      const next = { f, st: p.st, bk: hash(p.bk), nt: latest || prev.nt || 0 };
+      const next = { st: p.st, bk: hash(p.bk), nt: latest || prev.nt || 0 };
       const inv = p.inv.map(x => x.split(' ')[1]); if (inv.length) next.i = inv; if (p.pos.length) next.p = p.pos;
       const sn = storyOk ? (latest || storySince || 0) : storySince; if (sn !== next.nt) next.sn = sn;
       plan.unchanged = !plan.changes.length;
       if (o.dry) { plan.dry = true; plan.next = next; return plan; }
       // write it
       if (newDesc !== card.description) await td('POST', 'tasks/' + card.id, { description: newDesc.slice(0, 15000) });
-      for (const n of post.slice(-12)) await td('POST', 'comments', { task_id: card.id, content: noteComment(n) });
+      if (post.length) {
+        // a note already on the card (posted by the older Hub module or another run) never goes on twice
+        const had = new Set(); try { const j = await td('GET', 'comments?task_id=' + card.id + '&limit=200'); (j && j.results || []).forEach(c => had.add(noteKey(c.content))); } catch (e) {}
+        for (const n of post.slice(-12)) { const c = noteComment(n); if (had.has(noteKey(c))) continue; await td('POST', 'comments', { task_id: card.id, content: c }); had.add(noteKey(c)); }
+      }
       if (diffs.length) await td('POST', 'comments', { task_id: card.id, content: dm(new Date()) + ' sync: ' + diffs.join('. ') + '.' });
       if (move) await td('POST', 'tasks/' + card.id + '/move', { section_id: move });
       if (close) {
@@ -1433,7 +1447,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       return { project_id: TRACK, section_id: SEC.booked, content: addr || ('JN ' + t.jn), description: head + '\n' + pts.join('\n'), labels: [isCompany(t.client) ? 'close-invoiced' : 'manual'] };
     }
     async function newCards(cards, S, dry) {
-      const carded = new Set(); cards.forEach(c => jnsOn(c).forEach(j => carded.add(j)));
+      const carded = new Set(); cards.forEach(c => cardedOn(c).forEach(j => carded.add(j)));
       let floor = +env.get('floor', 0); if (!floor) { floor = Math.max(0, ...[...carded].map(Number)); env.put('floor', floor); }
       const done = new Set(env.get('done', []));
       const idx = await taskIndex();
@@ -1551,6 +1565,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
           booted = true;
           if (bootFull || now - env.get('lastFull', 0) >= FULL() || now - env.get('lastNew', 0) >= NEWJ()) {
             o = o || await readLock();
+            if (env.dev !== 'pc-hub') { const lp = await legacyPc(); if (lp > (o.last['pc-hub'] || 0)) o.last['pc-hub'] = lp; }
             if (!myTurn(o)) { env.put('standby', { at: now, why: 'the ' + (Date.now() - (o.last['pc-hub'] || 0) <= ALIVE_MS ? 'PC Hub' : 'Chrome') + ' is running it' }); booted = true; return; }
             env.put('standby', null);
             const full = bootFull || now - env.get('lastFull', 0) >= FULL();
