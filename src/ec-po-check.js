@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EC PO check
 // @namespace    ec
-// @version      0.2.6
+// @version      0.2.7
 // @description  PO check button on the AroFlo calendar: reads the builder's PO against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts what it finds into Flag (costs money, needs you), Check (worth a look) and OK, each with the note and PO line it's based on. Dismiss, Sorting and Sorted per flag, shared across PC and phone. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running. Read only on AroFlo.
 // @match        https://office.aroflo.com/ims/Site/Calendar/*
 // @grant        GM_xmlhttpRequest
@@ -43,7 +43,7 @@
   const W = !IN_HUB && typeof unsafeWindow != 'undefined' ? unsafeWindow : window;
   if (W.__ecPo || window.top !== window.self) return;
   W.__ecPo = 1;
-  const VER = '0.2.6';
+  const VER = '0.2.7';
   // bump PV only when the prompt or the check's input changes, so a script update doesn't mark every job as changed
   const PV = 'p2';
 
@@ -1327,7 +1327,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       const text = 'CARD HEADER: ' + L[0] + '\nAROFLO LINE: ' + line + '\nCURRENT DOT POINTS:\n' + (pts.join('\n') || '(none)') +
         '\n\nLATEST NOTES (oldest first, ' + newNotes + ' new since the card was last updated):\n' + recent.map(n => '- ' + noteWhen(n.when) + ' ' + n.who + ': ' + n.text.slice(0, 600)).join('\n');
       const r = await env.ai({ model: 'claude-haiku-5-5', system: STORY_SYS, text, maxTokens: 1500, schema: { type: 'object', properties: { points: { type: 'array', items: { type: 'string' } } }, required: ['points'], additionalProperties: false } });
-      const p = (r && r.json && r.json.points || []).map(x => clean(x).replace(/^[-*\u2022]\s*/, '').replace(/\s*[\u2013\u2014]\s*/g, ', ')).filter(Boolean).slice(0, 6);
+      const p = (r && r.json && r.json.points || []).map(x => clean(x).replace(/^[-*\u2022]\s*/, '').replace(/\s*[\u2013\u2014]\s*/g, ', ')).filter(Boolean).slice(0, 5);
       return p.length ? { points: p, cost: r.cost || 0 } : null;
     }
 
@@ -1575,7 +1575,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
   {
     const isPhone = /iPhone|iPad|iPod|Android/.test(navigator.userAgent || '') || (/Mac/.test(navigator.platform || '') && navigator.maxTouchPoints > 1);
     const devId = () => { let d = GM_getValue('tsDev', ''); if (!d) { d = (isPhone ? 'phone' : IN_HUB ? 'pc-hub' : 'chrome') + '-' + Math.random().toString(36).slice(2, 8); GM_setValue('tsDev', d); } return d; };
-    TCENV = { dev: isPhone ? 'phone' : IN_HUB ? 'pc-hub' : 'chrome', devId: devId(), ver: 'PO check ' + VER,
+    TCENV = { dev: isPhone ? 'phone' : IN_HUB ? 'pc-hub' : 'chrome', devId: devId(), ver: '(in PO check ' + VER + ')',
       get: (k, d) => { const v = GM_getValue(k == 'lastRun' ? 'tsLastRun' : 'ts_' + k, d); return v == null ? d : v; }, put: (k, v) => GM_setValue(k == 'lastRun' ? 'tsLastRun' : 'ts_' + k, v),
       say: m => { const l = GM_getValue('tsLog', []); l.push(new Date().toLocaleString('en-AU', { hour12: true }).replace(',', '') + ' ' + m); while (l.length > 60) l.shift(); GM_setValue('tsLog', l); try { console.log('[EC Tracker Sync] ' + m); } catch (e) {} },
       on: () => (IN_HUB ? (() => { try { return !hub.stopped(); } catch (e) { return false; } })() : !!S().trackerSync) && !!tdToken(),

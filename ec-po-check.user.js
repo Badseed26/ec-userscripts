@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EC PO check
 // @namespace    ec
-// @version      0.2.6
+// @version      0.2.7
 // @description  PO check button on the AroFlo calendar: reads the builder's PO against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts what it finds into Flag (costs money, needs you), Check (worth a look) and OK, each with the note and PO line it's based on. Dismiss, Sorting and Sorted per flag, shared across PC and phone. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running. Read only on AroFlo.
 // @match        https://office.aroflo.com/ims/Site/Calendar/*
 // @grant        GM_xmlhttpRequest
@@ -22,7 +22,7 @@
   // Live updates (23/10): Tampermonkey only checks for a new version every few hours. This checks the repo's latest commit every
   // 2 min (free when nothing's changed) and keeps the newest code here, so a push runs on the next page load. If the new code needs
   // a permission this install hasn't got, or this browser won't run it, the built in copy below runs like before.
-  const __ecName = "ec-po-check", __ecVer = "0.2.6", __ecHave = new Set(["// @connect api.anthropic.com", "// @connect api.github.com", "// @connect api.todoist.com", "// @connect raw.githubusercontent.com", "// @grant GM_getValue", "// @grant GM_setValue", "// @grant GM_xmlhttpRequest", "// @grant unsafeWindow", "// @match https://office.aroflo.com/ims/Site/Calendar/*", "// @run-at document-idle"]);
+  const __ecName = "ec-po-check", __ecVer = "0.2.7", __ecHave = new Set(["// @connect api.anthropic.com", "// @connect api.github.com", "// @connect api.todoist.com", "// @connect raw.githubusercontent.com", "// @grant GM_getValue", "// @grant GM_setValue", "// @grant GM_xmlhttpRequest", "// @grant unsafeWindow", "// @match https://office.aroflo.com/ims/Site/Calendar/*", "// @run-at document-idle"]);
   const __ecInfo0 = typeof GM_info != 'undefined' ? GM_info : null;
   const __ecSay = m => { try { console.log('[live update] ' + __ecName + ': ' + m); } catch (e) {} };
   const __ecCmp = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; } return 0; };
@@ -73,7 +73,7 @@
   }
   if (window.top === window.self) { __ecCheck(); setInterval(__ecCheck, 2 * 60e3 + 5000); }
   if (__ecLive()) return;
-  // ---------- the built in copy (src/ec-po-check.js at 0.2.6) ----------
+  // ---------- the built in copy (src/ec-po-check.js at 0.2.7) ----------
 (function () {
   'use strict';
 
@@ -103,7 +103,7 @@
   const W = !IN_HUB && typeof unsafeWindow != 'undefined' ? unsafeWindow : window;
   if (W.__ecPo || window.top !== window.self) return;
   W.__ecPo = 1;
-  const VER = '0.2.6';
+  const VER = '0.2.7';
   // bump PV only when the prompt or the check's input changes, so a script update doesn't mark every job as changed
   const PV = 'p2';
 
@@ -1387,7 +1387,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       const text = 'CARD HEADER: ' + L[0] + '\nAROFLO LINE: ' + line + '\nCURRENT DOT POINTS:\n' + (pts.join('\n') || '(none)') +
         '\n\nLATEST NOTES (oldest first, ' + newNotes + ' new since the card was last updated):\n' + recent.map(n => '- ' + noteWhen(n.when) + ' ' + n.who + ': ' + n.text.slice(0, 600)).join('\n');
       const r = await env.ai({ model: 'claude-haiku-5-5', system: STORY_SYS, text, maxTokens: 1500, schema: { type: 'object', properties: { points: { type: 'array', items: { type: 'string' } } }, required: ['points'], additionalProperties: false } });
-      const p = (r && r.json && r.json.points || []).map(x => clean(x).replace(/^[-*\u2022]\s*/, '').replace(/\s*[\u2013\u2014]\s*/g, ', ')).filter(Boolean).slice(0, 6);
+      const p = (r && r.json && r.json.points || []).map(x => clean(x).replace(/^[-*\u2022]\s*/, '').replace(/\s*[\u2013\u2014]\s*/g, ', ')).filter(Boolean).slice(0, 5);
       return p.length ? { points: p, cost: r.cost || 0 } : null;
     }
 
@@ -1635,7 +1635,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
   {
     const isPhone = /iPhone|iPad|iPod|Android/.test(navigator.userAgent || '') || (/Mac/.test(navigator.platform || '') && navigator.maxTouchPoints > 1);
     const devId = () => { let d = GM_getValue('tsDev', ''); if (!d) { d = (isPhone ? 'phone' : IN_HUB ? 'pc-hub' : 'chrome') + '-' + Math.random().toString(36).slice(2, 8); GM_setValue('tsDev', d); } return d; };
-    TCENV = { dev: isPhone ? 'phone' : IN_HUB ? 'pc-hub' : 'chrome', devId: devId(), ver: 'PO check ' + VER,
+    TCENV = { dev: isPhone ? 'phone' : IN_HUB ? 'pc-hub' : 'chrome', devId: devId(), ver: '(in PO check ' + VER + ')',
       get: (k, d) => { const v = GM_getValue(k == 'lastRun' ? 'tsLastRun' : 'ts_' + k, d); return v == null ? d : v; }, put: (k, v) => GM_setValue(k == 'lastRun' ? 'tsLastRun' : 'ts_' + k, v),
       say: m => { const l = GM_getValue('tsLog', []); l.push(new Date().toLocaleString('en-AU', { hour12: true }).replace(',', '') + ' ' + m); while (l.length > 60) l.shift(); GM_setValue('tsLog', l); try { console.log('[EC Tracker Sync] ' + m); } catch (e) {} },
       on: () => (IN_HUB ? (() => { try { return !hub.stopped(); } catch (e) { return false; } })() : !!S().trackerSync) && !!tdToken(),
