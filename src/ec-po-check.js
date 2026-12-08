@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EC PO check
 // @namespace    ec
-// @version      0.3.0
+// @version      0.3.1
 // @description  PO check button on the AroFlo calendar: reads any builder's PO and WRE's private quotes against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts the jobs into folders (Flags, Check, New changes, Sorting, OK). Flag (costs money, needs you), Check (worth a look, or the customer already OK'd it) and OK, each with the note and PO or quote line it's based on. A job only shows check again when something on it changes. Dismiss, Sorting and Sorted per flag, shared across PC and phone. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running. Read only on AroFlo.
 // @match        https://office.aroflo.com/ims/Site/Calendar/*
 // @grant        GM_xmlhttpRequest
@@ -43,7 +43,7 @@
   const W = !IN_HUB && typeof unsafeWindow != 'undefined' ? unsafeWindow : window;
   if (W.__ecPo || window.top !== window.self) return;
   W.__ecPo = 1;
-  const VER = '0.3.0';
+  const VER = '0.3.1';
   // bump PV only when the prompt or the check's input changes, so a script update doesn't mark every job as changed
   const PV = 'p6';
 
@@ -554,6 +554,8 @@ THE THREE LEVELS
 - "ok": everything the notes show that the PO covers. Put these in the ok list, one short line each.
 If a note, Todoist or Ethan's notes show the builder approved the extra, a variation or revised PO was sent or is coming, Ethan already invoiced it or agreed to stick to the PO value, then it's sorted: report it as "check" with approved true, never "flag".
 The same when a note says the customer or owner approved it, asked for it or OK'd a price ("customer approved", "owner happy to pay", "homeowner asked for 2 more and agreed the price"): report it as "check" with approved true, never "flag", and make sure note_quote shows who OK'd it and note_from has whose note and the date, so Ethan can make sure it gets priced or added to the PO or quote. An OK with no price agreed is still a check, not a flag. With no approval anywhere, it's a flag.
+approved means a real OK from the builder or the customer (or Ethan saying it's sorted, invoiced or he's wearing it). Ethan or Lisa ASKING for it (a variation or extra price sent, "asked Dan for 560", "waiting on Dan") is not approved: report it as "check" with approved false and say who's been asked and when, e.g. "Bed 3 fan not on the PO, in Ethan's 8/12 ask to Dan, no answer yet".
+Anything over the PO or quote that's been OK'd still goes in findings as "check" with approved true, never only in the ok list, so Ethan sees what was OK'd, by whom and when (e.g. "265 + GST over the PO, Dan OK'd it 1/12, make sure it's on the invoice").
 PO work not done yet because the job isn't finished is not a finding. The lads' admin (timesheets, photos, travel, lock box codes) is not a finding. Don't guess at what might be in the ceiling: only report what the notes or Todoist actually say.
 
 EVERY FINDING QUOTES ITS EVIDENCE
