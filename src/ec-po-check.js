@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EC PO check
 // @namespace    ec
-// @version      0.3.4
+// @version      0.3.5
 // @description  PO check button on the AroFlo calendar: reads any builder's PO and WRE's private quotes against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts the jobs into folders (Flags, Check, New changes, Sorting, OK). Flag (costs money, needs you), Check (worth a look, or the customer already OK'd it) and OK, each with the note and PO or quote line it's based on. A job only shows check again when something on it changes. Each check, its flags, Dismiss, Sorting and Sorted, and your notes for it are shared across the PC, the phone and the Hub through Todoist. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running. Read only on AroFlo.
 // @match        https://office.aroflo.com/ims/Site/Calendar/*
 // @grant        GM_xmlhttpRequest
@@ -43,7 +43,7 @@
   const W = !IN_HUB && typeof unsafeWindow != 'undefined' ? unsafeWindow : window;
   if (W.__ecPo || window.top !== window.self) return;
   W.__ecPo = 1;
-  const VER = '0.3.4';
+  const VER = '0.3.5';
   // bump PV only when the prompt or the check's input changes, so a script update doesn't mark every job as changed
   const PV = 'p6';
 
@@ -500,8 +500,9 @@
         const id = m[1] || 'w' + m[2];
         let d = null; try { d = JSON.parse(String(t.description || '').split('\n').slice(1).join('\n')); } catch (e) {}
         if (!d || !d.w) return;
-        // two devices saving the same job at once makes two: keep the newest, the other gets ticked off
-        if (by[id]) { if (by[id].d.at >= d.at) { extra.push(t.id); return; } extra.push(by[id].id); }
+        // two devices saving the same job at once makes two: keep the one with the newest check, the other gets ticked off
+        const newer = (a, b) => (((a.res && a.res.at) || 0) - ((b.res && b.res.at) || 0)) || (a.at - b.at);
+        if (by[id]) { if (newer(by[id].d, d) >= 0) { extra.push(t.id); return; } extra.push(by[id].id); }
         by[id] = { id: t.id, d };
       });
       RS = by; rsAt = Date.now(); rsErr = '';
@@ -540,7 +541,7 @@
       const mine = Object.keys(ST).filter(w => { const s = ST[w]; if (!s || !(s.res || s.notes) || (!s.jn && !s.seen)) return false;
         const sh = RS[rsId({ jn: s.jn, wrid: w })], d = sh && sh.d;
         return !d || (s.res && (s.res.at || 0) > ((d.res && d.res.at) || 0)) || (s.notes && (s.notesAt || 0) > (d.notesAt || 0)); });
-      for (const w of mine.slice(0, 40)) { await rsSave({ wrid: w, jn: ST[w].jn, fp: ST[w].fp }); if (rsErr) break; n++; }
+      for (const w of mine.slice(0, 150)) { await rsSave({ wrid: w, jn: ST[w].jn, fp: ST[w].fp }); if (rsErr) break; n++; }
     } finally { rsPushing = false; }
     return n;
   }
