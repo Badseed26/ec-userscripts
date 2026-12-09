@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EC PO check
 // @namespace    ec
-// @version      0.3.5
+// @version      0.3.6
 // @description  PO check button on the AroFlo calendar: reads any builder's PO and WRE's private quotes against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts the jobs into folders (Flags, Check, New changes, Sorting, OK). Flag (costs money, needs you), Check (worth a look, or the customer already OK'd it) and OK, each with the note and PO or quote line it's based on. A job only shows check again when something on it changes. Each check, its flags, Dismiss, Sorting and Sorted, and your notes for it are shared across the PC, the phone and the Hub through Todoist. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running. Read only on AroFlo.
 // @match        https://office.aroflo.com/ims/Site/Calendar/*
 // @grant        GM_xmlhttpRequest
@@ -22,7 +22,7 @@
   // Live updates (23/10): Tampermonkey only checks for a new version every few hours. This checks the repo's latest commit every
   // 2 min (free when nothing's changed) and keeps the newest code here, so a push runs on the next page load. If the new code needs
   // a permission this install hasn't got, or this browser won't run it, the built in copy below runs like before.
-  const __ecName = "ec-po-check", __ecVer = "0.3.5", __ecHave = new Set(["// @connect api.anthropic.com", "// @connect api.github.com", "// @connect api.todoist.com", "// @connect raw.githubusercontent.com", "// @grant GM_getValue", "// @grant GM_setValue", "// @grant GM_xmlhttpRequest", "// @grant unsafeWindow", "// @match https://office.aroflo.com/ims/Site/Calendar/*", "// @run-at document-idle"]);
+  const __ecName = "ec-po-check", __ecVer = "0.3.6", __ecHave = new Set(["// @connect api.anthropic.com", "// @connect api.github.com", "// @connect api.todoist.com", "// @connect raw.githubusercontent.com", "// @grant GM_getValue", "// @grant GM_setValue", "// @grant GM_xmlhttpRequest", "// @grant unsafeWindow", "// @match https://office.aroflo.com/ims/Site/Calendar/*", "// @run-at document-idle"]);
   const __ecInfo0 = typeof GM_info != 'undefined' ? GM_info : null;
   const __ecSay = m => { try { console.log('[live update] ' + __ecName + ': ' + m); } catch (e) {} };
   const __ecCmp = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; } return 0; };
@@ -73,7 +73,7 @@
   }
   if (window.top === window.self) { __ecCheck(); setInterval(__ecCheck, 2 * 60e3 + 5000); }
   if (__ecLive()) return;
-  // ---------- the built in copy (src/ec-po-check.js at 0.3.5) ----------
+  // ---------- the built in copy (src/ec-po-check.js at 0.3.6) ----------
 (function () {
   'use strict';
 
@@ -103,7 +103,7 @@
   const W = !IN_HUB && typeof unsafeWindow != 'undefined' ? unsafeWindow : window;
   if (W.__ecPo || window.top !== window.self) return;
   W.__ecPo = 1;
-  const VER = '0.3.5';
+  const VER = '0.3.6';
   // bump PV only when the prompt or the check's input changes, so a script update doesn't mark every job as changed
   const PV = 'p6';
 
@@ -488,10 +488,13 @@
   // q (0.3.0): jobs EC Notes watch wants checked (a note with extra work in it); the Hub's PO check takes them off.
   let FS = { v: 1, j: {} }, fsAt = 0, fsErr = '';
   const fsParse = desc => { const L = String(desc || '').split('\n'); try { const o = JSON.parse(L.slice(1).join('\n') || '{}'); return o && o.j ? o : { v: 1, j: {} }; } catch (e) { return { v: 1, j: {} }; } };
+  // presses still saving stay showing over whatever Todoist has (0.3.6)
+  const PEND = {};
+  const fsPend = o => { Object.keys(PEND).forEach(jn => Object.keys(PEND[jn]).forEach(k => { o.j[jn] = o.j[jn] || {}; const v = PEND[jn][k].v; if (v) o.j[jn][k] = v; else delete o.j[jn][k]; if (!Object.keys(o.j[jn]).length) delete o.j[jn]; })); return o; };
   async function fsLoad(force) {
     if (!tdToken()) return FS;
     if (!force && Date.now() - fsAt < 60e3) return FS;
-    try { const t = await td('GET', 'tasks/' + FLAGS_TASK); FS = fsParse(t && t.description); fsAt = Date.now(); fsErr = ''; GM_setValue('fsCache', FS); }
+    try { const t = await td('GET', 'tasks/' + FLAGS_TASK); FS = fsParse(t && t.description); fsPend(FS); fsAt = Date.now(); fsErr = ''; GM_setValue('fsCache', FS); }
     catch (e) { fsErr = String(e.message || e); FS = GM_getValue('fsCache', FS); }
     return FS;
   }
@@ -505,7 +508,7 @@
     await fsWrite(o);
   }
   const FS_HEAD = 'PO check flag states (Dismiss, Sorting, Sorted), shared between the PC, the phone and the Hub. The PO check script writes this. Don\'t edit.';
-  async function fsWrite(o) { await td('POST', 'tasks/' + FLAGS_TASK, { description: FS_HEAD + '\n' + JSON.stringify(o) }); FS = o; fsAt = Date.now(); GM_setValue('fsCache', FS); }
+  async function fsWrite(o) { await td('POST', 'tasks/' + FLAGS_TASK, { description: FS_HEAD + '\n' + JSON.stringify(o) }); FS = fsPend(JSON.parse(JSON.stringify(o))); fsAt = Date.now(); GM_setValue('fsCache', FS); }
   const words = s => new Set(clean(s).toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(' ').filter(w => w.length > 2 && !/^(the|and|not|on|po|for|with|but)$/.test(w)));
   const sameish = (a, b) => { const x = words(a), y = words(b); if (!x.size || !y.size) return false; let n = 0; x.forEach(w => { if (y.has(w)) n++; }); return n / Math.min(x.size, y.size) >= 0.6; };
   // a finding's saved state, by key, else by a near match on its wording
@@ -965,23 +968,44 @@ For every entry, quote the note's own words exactly as written (typos and all, u
     } catch (e) { job.err = String(e.message || e); job.msg = ''; }
     job.busy = false; draw(job.wrid); drawBtn(); tagCal();
   }
-  // Dismiss / Sorting / Sorted on one finding (pressing the one that's on clears it)
-  async function setFlag(job, key, which) {
+  // Dismiss / Sorting / Sorted on one finding (pressing the one that's on clears it).
+  // 0.3.6 (Ethan 9/12: "every press refreshes the list then pops back, it should be seamless and instant"): the press
+  // shows straight away on the card where it is, the counts and the button update, and the save to Todoist goes on
+  // behind (one at a time, in order). The card stays put till the list is next drawn (Refresh, a fold, the search).
+  // If a save fails the flag goes back to what Todoist has and the card says so.
+  let fsQ = Promise.resolve();
+  function setFlag(job, key, which) {
     const r = peek(job.wrid).res; const f = r && r.findings.find(x => x.key == key); if (!f) return;
-    job.busy = true; draw(job.wrid);
-    try {
-      await fsLoad(true);
-      const sv = savedOf(job.jn, f); const k = sv ? sv.k : f.key; const cur = sv && sv.v.s;
-      const code = { dismiss: 'd', sorting: 'g', sorted: 's' }[which];
-      if (cur == code && stateOfFinding(job, f).s != 'open') await fsSet(job.jn, k, null);
-      else {
-        let fu = sv && sv.v.fu || null;
-        if (code == 'g' && !fu) { if (!job.ctx) { try { job.ctx = await tdContext(job); } catch (e) {} } const b = bestFu(job); fu = b ? b.id : (peek(job.wrid).fu || null); }
-        await fsSet(job.jn, k, { s: code, at: Date.now(), fp: job.fp, fu: code == 'g' ? fu : (sv && sv.v.fu) || null, w: f.what.slice(0, 80) });
+    const sv = savedOf(job.jn, f); const k = sv ? sv.k : f.key; const cur = sv && sv.v.s;
+    const code = { dismiss: 'd', sorting: 'g', sorted: 's' }[which];
+    const clear = cur == code && stateOfFinding(job, f).s != 'open';
+    const val = clear ? null : { s: code, at: Date.now(), fp: job.fp, fu: (sv && sv.v.fu) || (code == 'g' ? peek(job.wrid).fu || null : null), w: f.what.slice(0, 80) };
+    // on screen now
+    FS.j[job.jn] = FS.j[job.jn] || {};
+    if (val) FS.j[job.jn][k] = val; else delete FS.j[job.jn][k];
+    const mark = {}; (PEND[job.jn] = PEND[job.jn] || {})[k] = { v: val, mark };
+    job.err = ''; stay[job.wrid] = 1; draw(job.wrid); counts(); drawBtn(); tagCal();
+    // saved behind
+    fsQ = fsQ.then(async () => {
+      try {
+        let v = val;
+        if (v && code == 'g' && !v.fu) { if (!job.ctx) { try { job.ctx = await tdContext(job); } catch (e) {} } const b = bestFu(job); if (b) v = Object.assign({}, v, { fu: b.id }); }
+        await fsSet(job.jn, k, v);
+        if (PEND[job.jn] && PEND[job.jn][k] && PEND[job.jn][k].mark === mark) delete PEND[job.jn][k];
+        syncAlert(job).catch(() => {});
+      } catch (e) {
+        if (PEND[job.jn] && PEND[job.jn][k] && PEND[job.jn][k].mark === mark) delete PEND[job.jn][k];
+        job.err = 'Couldn\'t save that to Todoist, it\'s back how it was: ' + (e.message || e);
+        await fsLoad(true).catch(() => {}); draw(job.wrid); counts(); drawBtn(); tagCal();
       }
-    } catch (e) { job.err = 'Couldn\'t save that to Todoist: ' + (e.message || e); }
-    job.busy = false; draw(job.wrid); drawBtn(); tagCal(); syncAlert(job).catch(() => {});
+    });
   }
+  // the folder counts, without redrawing the list
+  function counts() {
+    if (!P) return; const by = {}; JOBS.filter(matches).forEach(j => { const b = bucketOf(j); by[b] = (by[b] || 0) + 1; });
+    P.querySelectorAll('.fold').forEach(el => { const k = FOLDERS.map(x => x[0]).find(x => el.classList.contains(x)); const n = el.querySelector('.fh .n'); if (k && n) n.textContent = by[k] || 0; });
+  }
+  let stay = {};
 
   // ---------- the list ----------
   let JOBS = [], scanMsg = '', scanning = false, runAll = false;
@@ -1240,10 +1264,10 @@ For every entry, quote the note's own words exactly as written (typos and all, u
     }).join('');
     return out || (scanning ? '' : '<div class="msg">' + (clean(findQ) ? 'Nothing matches that.' : 'Nothing to show.') + '</div>');
   }
-  function drawList() { if (!P) return; const l = P.querySelector('.lst'); if (!l) return drawAll(); const y = P.querySelector('.bd').scrollTop; l.innerHTML = listHtml(); P.querySelector('.bd').scrollTop = y; }
+  function drawList() { if (!P) return; stay = {}; const l = P.querySelector('.lst'); if (!l) return drawAll(); const y = P.querySelector('.bd').scrollTop; l.innerHTML = listHtml(); P.querySelector('.bd').scrollTop = y; }
   function drawAll() {
     if (!P) return;
-    const s = S(), y = P.querySelector('.bd') ? P.querySelector('.bd').scrollTop : 0;
+    const s = S(), y = P.querySelector('.bd') ? P.querySelector('.bd').scrollTop : 0; stay = {};
     P.innerHTML = `<div class="hd"><b>PO check</b><label><input type="number" min="0" max="90" data-set="back" value="${s.back}"> days back</label><label><input type="number" min="0" max="60" data-set="ahead" value="${s.ahead}"> ahead</label>
 <input class="in find" data-q="1" placeholder="Find a JN or street" value="${esc(findQ)}">
 <button class="btn grey" data-a="scan" ${scanning ? 'disabled' : ''}>Refresh</button><button class="btn grey" data-a="set">Settings</button><button class="btn grey" data-a="close">✕</button></div>
@@ -1254,7 +1278,7 @@ For every entry, quote the note's own words exactly as written (typos and all, u
   function draw(w) {
     if (!P) return; const el = P.querySelector('.card[data-w="' + w + '"]'); const job = JOBS.find(j => j.wrid == w);
     if (!el || !job) return drawAll();
-    const box = el.closest('.fold'); if (box && !box.classList.contains(bucketOf(job))) return drawList();
+    const box = el.closest('.fold'); if (box && !stay[w] && !box.classList.contains(bucketOf(job))) return drawList();
     const y = P.querySelector('.bd').scrollTop; el.className = 'card ' + stateOf(job); el.innerHTML = cardHtml(job); P.querySelector('.bd').scrollTop = y;
   }
   function setHtml() {
