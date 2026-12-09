@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EC solar orders
 // @namespace    ec
-// @version      0.9
+// @version      0.9.1
 // @description  Tradezone orders button on the AroFlo calendar, with Solar and Other jobs tabs. Solar lists the solar replacement jobs booked in the next X days with the lads' notes, the PO, photos and your notes, works out the panels and inverter from the label photos and notes (Haiku sorts the photos, Opus reads them), adds rails and TIN kits by rule, matches it all on Tradezone with Gold Coast stock, runs a checklist, keeps approved orders in Todoist and loads one job at a time into the Tradezone cart with the PO ref. Other jobs lists every job booked in the next X days (plus a stock order): the AI works out the materials from the notes, or you just add the lines yourself. The button flashes red when an approved order for a job booked today or the next working day hasn't been marked placed. Never orders, you do that.
 // @match        https://office.aroflo.com/ims/Site/Calendar/*
 // @grant        GM_xmlhttpRequest
@@ -523,9 +523,11 @@ Answer with JSON only:
     const list = (r && (r.results || r) || []);
     let f = list.find(x => x.name == SEC_NAME);
     const old = list.find(x => x.name == OLD_SEC);
-    if (!f && old) { await td('POST', 'sections/' + old.id, { name: SEC_NAME }); f = old; }
+    // a rename that doesn't go through (the Hub only lets a script save from your tap) keeps using the old one, tried again next time
+    let named = true;
+    if (!f && old) { try { await td('POST', 'sections/' + old.id, { name: SEC_NAME }); } catch (e) { named = false; } f = old; }
     SEC = f ? f.id : (await td('POST', 'sections', { name: SEC_NAME, project_id: TRACK })).id;
-    GM_setValue('secId', SEC); GM_setValue('secNamed', 1); return SEC;
+    GM_setValue('secId', SEC); GM_setValue('secNamed', named ? 1 : 0); return SEC;
   }
   async function loadApproved() {
     if (!tdToken()) return;

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EC PO check
 // @namespace    ec
-// @version      0.3.2
+// @version      0.3.3
 // @description  PO check button on the AroFlo calendar: reads any builder's PO and WRE's private quotes against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts the jobs into folders (Flags, Check, New changes, Sorting, OK). Flag (costs money, needs you), Check (worth a look, or the customer already OK'd it) and OK, each with the note and PO or quote line it's based on. A job only shows check again when something on it changes. Each check, its flags, Dismiss, Sorting and Sorted, and your notes for it are shared across the PC, the phone and the Hub through Todoist. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running. Read only on AroFlo.
 // @match        https://office.aroflo.com/ims/Site/Calendar/*
 // @grant        GM_xmlhttpRequest
@@ -43,7 +43,7 @@
   const W = !IN_HUB && typeof unsafeWindow != 'undefined' ? unsafeWindow : window;
   if (W.__ecPo || window.top !== window.self) return;
   W.__ecPo = 1;
-  const VER = '0.3.2';
+  const VER = '0.3.3';
   // bump PV only when the prompt or the check's input changes, so a script update doesn't mark every job as changed
   const PV = 'p6';
 
@@ -467,7 +467,9 @@
   const RS_HEAD = 'PO check result for this job, shared between the PC, the phone and the Hub. The PO check script writes this. Don\'t edit.';
   const RS_MAX = 15500;   // Todoist's description limit is 16384
   let RS = {}, rsAt = 0, rsErr = '';
-  const rsTitle = jn => '* PO check JN ' + jn;
+  // by JN, or by AroFlo's task id for a task with no JN showing
+  const rsId = job => job.jn ? String(job.jn) : 'w' + job.wrid;
+  const rsTitle = job => '* PO check ' + (job.jn ? 'JN ' + job.jn : 'task ' + job.wrid);
   function rsSlim(res) {
     if (!res) return null;
     const m = res.meta || {};
@@ -491,15 +493,16 @@
     if (!force && Date.now() - rsAt < 60e3) return RS;
     try {
       let cur = null, n = 0; const all = [];
-      do { const r = await td('GET', 'tasks?parent_id=' + FLAGS_TASK + '&limit=200' + (cur ? '&cursor=' + encodeURIComponent(cur) : '')); (r && r.results || []).forEach(t => all.push(t)); cur = r && r.next_cursor; n++; } while (cur && n < 10);
+      do { const r = await td('GET', 'tasks?project_id=' + TRACK + '&parent_id=' + FLAGS_TASK + '&limit=200' + (cur ? '&cursor=' + encodeURIComponent(cur) : '')); (r && r.results || []).forEach(t => all.push(t)); cur = r && r.next_cursor; n++; } while (cur && n < 10);
       const by = {}, extra = [];
       all.forEach(t => {
-        const m = String(t.content || '').match(/^\* PO check JN (\d+)/); if (!m) return;
+        const m = String(t.content || '').match(/^\* PO check (?:JN (\d+)|task (\d+))/); if (!m) return;
+        const id = m[1] || 'w' + m[2];
         let d = null; try { d = JSON.parse(String(t.description || '').split('\n').slice(1).join('\n')); } catch (e) {}
         if (!d || !d.w) return;
         // two devices saving the same job at once makes two: keep the newest, the other gets ticked off
-        if (by[m[1]]) { if (by[m[1]].d.at >= d.at) { extra.push(t.id); return; } extra.push(by[m[1]].id); }
-        by[m[1]] = { id: t.id, d };
+        if (by[id]) { if (by[id].d.at >= d.at) { extra.push(t.id); return; } extra.push(by[id].id); }
+        by[id] = { id: t.id, d };
       });
       RS = by; rsAt = Date.now(); rsErr = '';
       let changed = false;
@@ -519,13 +522,13 @@
   }
   // save this job's result (after a check, or when your notes for it change)
   async function rsSave(job) {
-    if (!tdToken() || !job || !job.jn) return;
+    if (!tdToken() || !job || !job.wrid) return;
     const desc = RS_HEAD + '\n' + JSON.stringify(rsRecord(job));
-    const have = RS[job.jn];
+    const k = rsId(job), have = RS[k];
     try {
-      if (have) { try { await td('POST', 'tasks/' + have.id, { description: desc }); } catch (e) { if (!e.gone) throw e; delete RS[job.jn]; } }
-      if (!RS[job.jn]) { const t = await td('POST', 'tasks', { content: rsTitle(job.jn), description: desc, parent_id: FLAGS_TASK }); RS[job.jn] = { id: t.id }; }
-      RS[job.jn].d = JSON.parse(desc.split('\n').slice(1).join('\n')); rsErr = '';
+      if (have) { try { await td('POST', 'tasks/' + have.id, { description: desc }); } catch (e) { if (!e.gone) throw e; delete RS[k]; } }
+      if (!RS[k]) { const t = await td('POST', 'tasks', { content: rsTitle(job), description: desc, project_id: TRACK, parent_id: FLAGS_TASK }); RS[k] = { id: t.id }; }
+      RS[k].d = JSON.parse(desc.split('\n').slice(1).join('\n')); rsErr = '';
     } catch (e) { rsErr = String(e.message || e); }
   }
   const rsNotesT = {};
