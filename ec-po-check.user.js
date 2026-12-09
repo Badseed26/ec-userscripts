@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         EC PO check
 // @namespace    ec
-// @version      0.3.1
-// @description  PO check button on the AroFlo calendar: reads any builder's PO and WRE's private quotes against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts the jobs into folders (Flags, Check, New changes, Sorting, OK). Flag (costs money, needs you), Check (worth a look, or the customer already OK'd it) and OK, each with the note and PO or quote line it's based on. A job only shows check again when something on it changes. Dismiss, Sorting and Sorted per flag, shared across PC and phone. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running. Read only on AroFlo.
+// @version      0.3.2
+// @description  PO check button on the AroFlo calendar: reads any builder's PO and WRE's private quotes against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts the jobs into folders (Flags, Check, New changes, Sorting, OK). Flag (costs money, needs you), Check (worth a look, or the customer already OK'd it) and OK, each with the note and PO or quote line it's based on. A job only shows check again when something on it changes. Each check, its flags, Dismiss, Sorting and Sorted, and your notes for it are shared across the PC, the phone and the Hub through Todoist. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running. Read only on AroFlo.
 // @match        https://office.aroflo.com/ims/Site/Calendar/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -22,7 +22,7 @@
   // Live updates (23/10): Tampermonkey only checks for a new version every few hours. This checks the repo's latest commit every
   // 2 min (free when nothing's changed) and keeps the newest code here, so a push runs on the next page load. If the new code needs
   // a permission this install hasn't got, or this browser won't run it, the built in copy below runs like before.
-  const __ecName = "ec-po-check", __ecVer = "0.3.1", __ecHave = new Set(["// @connect api.anthropic.com", "// @connect api.github.com", "// @connect api.todoist.com", "// @connect raw.githubusercontent.com", "// @grant GM_getValue", "// @grant GM_setValue", "// @grant GM_xmlhttpRequest", "// @grant unsafeWindow", "// @match https://office.aroflo.com/ims/Site/Calendar/*", "// @run-at document-idle"]);
+  const __ecName = "ec-po-check", __ecVer = "0.3.2", __ecHave = new Set(["// @connect api.anthropic.com", "// @connect api.github.com", "// @connect api.todoist.com", "// @connect raw.githubusercontent.com", "// @grant GM_getValue", "// @grant GM_setValue", "// @grant GM_xmlhttpRequest", "// @grant unsafeWindow", "// @match https://office.aroflo.com/ims/Site/Calendar/*", "// @run-at document-idle"]);
   const __ecInfo0 = typeof GM_info != 'undefined' ? GM_info : null;
   const __ecSay = m => { try { console.log('[live update] ' + __ecName + ': ' + m); } catch (e) {} };
   const __ecCmp = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; } return 0; };
@@ -73,7 +73,7 @@
   }
   if (window.top === window.self) { __ecCheck(); setInterval(__ecCheck, 2 * 60e3 + 5000); }
   if (__ecLive()) return;
-  // ---------- the built in copy (src/ec-po-check.js at 0.3.1) ----------
+  // ---------- the built in copy (src/ec-po-check.js at 0.3.2) ----------
 (function () {
   'use strict';
 
@@ -103,7 +103,7 @@
   const W = !IN_HUB && typeof unsafeWindow != 'undefined' ? unsafeWindow : window;
   if (W.__ecPo || window.top !== window.self) return;
   W.__ecPo = 1;
-  const VER = '0.3.1';
+  const VER = '0.3.2';
   // bump PV only when the prompt or the check's input changes, so a script update doesn't mark every job as changed
   const PV = 'p6';
 
@@ -465,7 +465,8 @@
   async function tdContext(job) {
     if (!tdToken()) return null;
     const L = await tdAll();
-    const card = L.cards.find(t => !/^\s*\*|^\s*Solar order/i.test(t.content) && new RegExp('\\bJN\\s?' + job.jn + '\\b|^\\s*' + job.jn + '\\s*\\|').test(String(t.description || '').split('\n')[0]));
+    // order cards (Solar orders' Tradezone order and Stock order cards carry the JN too) are never the job's card
+    const card = L.cards.find(t => !/^\s*\*|^\s*(Solar|Tradezone|Stock) order/i.test(t.content) && !t.parent_id && new RegExp('\\bJN\\s?' + job.jn + '\\b|^\\s*' + job.jn + '\\s*\\|').test(String(t.description || '').split('\n')[0]));
     const fus = L.fus.filter(t => mentions(t, job)).slice(0, 8);
     // every comment on the card (all pages, newest included), less the copies of AroFlo notes and the sync's own lines:
     // the notes come straight from AroFlo below, and an approval logged from an email must never fall off the end
@@ -518,6 +519,78 @@
     if (v.s == 'g') return !same || Date.now() - v.at > WEEK ? { s: 'sorting-due', at: v.at, fu: v.fu, why: !same ? 'PO or notes changed' : '7 days with no change' } : { s: 'sorting', at: v.at, fu: v.fu };
     return { s: 'open' };
   }
+  // ---------- check results, shared through Todoist (0.3.2, 9/12) ----------
+  // Up to 0.3.1 each device kept its own results, so a job checked on the PC came up as new on the phone and the Hub, with
+  // none of its flags. Now every check (and your notes for it) is saved as a sub task under * PO check flags, one per job:
+  // "* PO check JN 9602", the result as JSON in its description. Each device pulls them in when it loads, and the newest
+  // check wins. Sub tasks are left out of the tracker sync and the card lookup, so they never show as job cards.
+  const RS_HEAD = 'PO check result for this job, shared between the PC, the phone and the Hub. The PO check script writes this. Don\'t edit.';
+  const RS_MAX = 15500;   // Todoist's description limit is 16384
+  let RS = {}, rsAt = 0, rsErr = '';
+  const rsTitle = jn => '* PO check JN ' + jn;
+  function rsSlim(res) {
+    if (!res) return null;
+    const m = res.meta || {};
+    const r = Object.assign({}, res, { meta: { mode: m.mode, model: m.model, poAs: m.poAs } });
+    let out = JSON.stringify(r);
+    // a big job: cut the quotes down, then the OK list, till it fits
+    for (const n of [400, 200, 100]) { if (out.length < RS_MAX - 1500) break; r.findings = r.findings.map(f => Object.assign({}, f, { note_quote: f.note_quote.slice(0, n), po_quote: f.po_quote.slice(0, n), extra: f.extra.slice(0, n) })); out = JSON.stringify(r); }
+    if (out.length > RS_MAX - 1500) { r.ok = (r.ok || []).slice(0, 5); r.okCut = true; out = JSON.stringify(r); }
+    // still too big (a huge job): the quotes go, then Checks from the bottom up. Flags always stay
+    if (out.length > RS_MAX - 1500) { r.findings = r.findings.map(f => Object.assign({}, f, { note_quote: f.note_quote.slice(0, 40), po_quote: f.po_quote.slice(0, 40), extra: '' })); out = JSON.stringify(r); }
+    while (out.length > RS_MAX - 1500 && r.findings.some(f => f.level != 'flag')) { const i = r.findings.map(f => f.level).lastIndexOf('check'); r.findings.splice(i, 1); r.cut = (r.cut || 0) + 1; out = JSON.stringify(r); }
+    return r;
+  }
+  function rsRecord(job) {
+    const s = peek(job.wrid);
+    return { v: 1, w: job.wrid, jn: job.jn, at: Date.now(), res: rsSlim(s.res), ck: s.ck || '', key: s.key || '', qh: s.qh || '', fp: s.fp || job.fp || '', qjn: s.qjn || [], notes: s.notes || '', notesAt: s.notesAt || 0 };
+  }
+  // pull every job's shared result in. Newer than this device's wins; your notes go by when they were typed.
+  async function rsLoad(force) {
+    if (!tdToken()) return RS;
+    if (!force && Date.now() - rsAt < 60e3) return RS;
+    try {
+      let cur = null, n = 0; const all = [];
+      do { const r = await td('GET', 'tasks?parent_id=' + FLAGS_TASK + '&limit=200' + (cur ? '&cursor=' + encodeURIComponent(cur) : '')); (r && r.results || []).forEach(t => all.push(t)); cur = r && r.next_cursor; n++; } while (cur && n < 10);
+      const by = {}, extra = [];
+      all.forEach(t => {
+        const m = String(t.content || '').match(/^\* PO check JN (\d+)/); if (!m) return;
+        let d = null; try { d = JSON.parse(String(t.description || '').split('\n').slice(1).join('\n')); } catch (e) {}
+        if (!d || !d.w) return;
+        // two devices saving the same job at once makes two: keep the newest, the other gets ticked off
+        if (by[m[1]]) { if (by[m[1]].d.at >= d.at) { extra.push(t.id); return; } extra.push(by[m[1]].id); }
+        by[m[1]] = { id: t.id, d };
+      });
+      RS = by; rsAt = Date.now(); rsErr = '';
+      let changed = false;
+      Object.values(by).forEach(({ d }) => {
+        const s = ST[d.w] = ST[d.w] || { notes: '', at: Date.now() };
+        if (d.res && (!s.res || (s.res.at || 0) < (d.res.at || 0))) { Object.assign(s, { res: d.res, ck: d.ck, key: d.key, qh: d.qh, fp: d.fp, jn: d.jn, qjn: d.qjn || [] }); changed = true; }
+        if ((d.notesAt || 0) > (s.notesAt || 0)) { s.notes = d.notes || ''; s.notesAt = d.notesAt; changed = true; }
+        if (!s.jn) s.jn = d.jn;
+        s.seen = Math.max(s.seen || 0, d.at || 0); s.at = Date.now();
+      });
+      if (changed) save();
+      // tidy: doubles, and jobs not checked for 120 days
+      const old = Object.values(by).filter(x => Date.now() - (x.d.at || 0) > 120 * 864e5).map(x => x.id);
+      for (const id of extra.concat(old).slice(0, 5)) { try { await td('POST', 'tasks/' + id + '/close'); } catch (e) {} }
+    } catch (e) { rsErr = String(e.message || e); }
+    return RS;
+  }
+  // save this job's result (after a check, or when your notes for it change)
+  async function rsSave(job) {
+    if (!tdToken() || !job || !job.jn) return;
+    const desc = RS_HEAD + '\n' + JSON.stringify(rsRecord(job));
+    const have = RS[job.jn];
+    try {
+      if (have) { try { await td('POST', 'tasks/' + have.id, { description: desc }); } catch (e) { if (!e.gone) throw e; delete RS[job.jn]; } }
+      if (!RS[job.jn]) { const t = await td('POST', 'tasks', { content: rsTitle(job.jn), description: desc, parent_id: FLAGS_TASK }); RS[job.jn] = { id: t.id }; }
+      RS[job.jn].d = JSON.parse(desc.split('\n').slice(1).join('\n')); rsErr = '';
+    } catch (e) { rsErr = String(e.message || e); }
+  }
+  const rsNotesT = {};
+  const rsNotesLater = job => { clearTimeout(rsNotesT[job.wrid]); rsNotesT[job.wrid] = setTimeout(() => rsSave(job).catch(() => {}), 3000); };
+
   // a Sorting flag whose follow up got ticked off is Sorted
   let fuCheckAt = 0;
   async function checkFollowUps() {
@@ -818,6 +891,7 @@ For every entry, quote the note's own words exactly as written (typos and all, u
       s.res = await runCheck(job); s.key = inp.key;
       if (!job.qErr) s.qh = quotesHash(job);
       s.ck = ckey(job); s.jn = job.jn; s.fp = job.fp; touch(job.wrid);
+      say('Sharing it with your other devices…'); await rsLoad(); await rsSave(job);
       job.msg = '';
       tagCal(); syncAlert(job).catch(() => {});
     } catch (e) { job.err = String(e.message || e); job.msg = ''; }
@@ -922,12 +996,12 @@ For every entry, quote the note's own words exactly as written (typos and all, u
       JOBS = found;
       scanMsg = 'Reading the lads\' notes on ' + JOBS.length + ' PO and quote jobs…'; drawAll();
       await pool(JOBS.filter(j => !j.loaded || Date.now() - j.loaded > 5 * 60e3), 5, j => loadJob(j).catch(e => { j.err = e.message; }));
-      await fsLoad(true);
+      await Promise.all([fsLoad(true), rsLoad(true)]);
       JOBS.forEach(j => { inputOf(j); const x = st(j.wrid); x.seen = Date.now(); x.jn = j.jn; x.fp = j.fp; touch(j.wrid); });
       checkFollowUps().then(() => { drawAll(); drawBtn(); tagCal(); }).catch(() => {});
       sortJobs();
       const f = JOBS.filter(j => stateOf(j) == 'flag').length, todo = JOBS.filter(j => /new|changed/.test(stateOf(j))).length;
-      scanMsg = JOBS.length + ' PO or quote job' + (JOBS.length == 1 ? '' : 's') + ' booked from ' + s.back + ' days back to ' + s.ahead + ' ahead. ' + (f ? f + ' flagged. ' : '') + (todo ? todo + ' to check.' : 'Nothing new to check.') + (fails ? ' Couldn\'t read ' + fails + ' task' + (fails == 1 ? '' : 's') + ', hit Refresh.' : '') + (fsErr ? ' Flag states: ' + fsErr : '');
+      scanMsg = JOBS.length + ' PO or quote job' + (JOBS.length == 1 ? '' : 's') + ' booked from ' + s.back + ' days back to ' + s.ahead + ' ahead. ' + (f ? f + ' flagged. ' : '') + (todo ? todo + ' to check.' : 'Nothing new to check.') + (fails ? ' Couldn\'t read ' + fails + ' task' + (fails == 1 ? '' : 's') + ', hit Refresh.' : '') + (fsErr ? ' Flag states: ' + fsErr : '') + (rsErr ? ' Shared results: ' + rsErr : '');
       tagCal();
     } catch (e) { scanMsg = 'Couldn\'t read the jobs: ' + (e.message || e); }
     scanning = false; drawAll(); drawBtn();
@@ -1099,6 +1173,7 @@ For every entry, quote the note's own words exactly as written (typos and all, u
     if (MOBILE) { b.classList.add('mob'); fitBtn(); }
     drawBtn(); startCal();
     fsLoad().then(() => { drawBtn(); tagCal(); }).catch(() => {});
+    rsLoad(true).then(() => { drawBtn(); tagCal(); }).catch(() => {});
   }
   function drawBtn() {
     const b = document.getElementById('ecpo-btn'); if (!b) return;
@@ -1260,7 +1335,7 @@ ${f.extra ? `<div class="sub">For a revised PO: ${esc(f.extra)}</div>` : ''}${ta
   function onInput(e) {
     const t = e.target, job = jobOf(t);
     if (t.dataset.q) { findQ = t.value; return drawList(); }
-    if (job && t.dataset.f == 'notes') { st(job.wrid).notes = t.value; touch(job.wrid); }
+    if (job && t.dataset.f == 'notes') { const x = st(job.wrid); x.notes = t.value; x.notesAt = Date.now(); touch(job.wrid); rsNotesLater(job); }
   }
   function onChange(e) {
     const t = e.target, job = jobOf(t);
@@ -1271,7 +1346,9 @@ ${f.extra ? `<div class="sub">For a revised PO: ${esc(f.extra)}</div>` : ''}${ta
       return drawAll();
     }
     if (!IN_HUB && t.dataset.key) { GM_setValue(t.dataset.key, keyClean(t.value)); return; }
-    if (job && t.dataset.f == 'notes') { st(job.wrid).notes = t.value; touch(job.wrid); return draw(job.wrid); }
+    // redrawing straight away on leaving the box swallowed a click on Check (the button got swapped under the finger),
+    // so it redraws a beat later, after the click's landed (9/12)
+    if (job && t.dataset.f == 'notes') { const x = st(job.wrid); x.notes = t.value; x.notesAt = Date.now(); touch(job.wrid); rsNotesLater(job); return setTimeout(() => { if (!job.busy) draw(job.wrid); }, 300); }
   }
 
   // ==================== EC TRACKER CORE (shared: Hub module ec-tracker-sync and Tampermonkey EC PO check) ====================
@@ -1947,7 +2024,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
     }
     const T = W.__ecPoT = W.__ecPoT || {};
     W.ecPoCheck = { scan, jobs: () => JOBS, st, check, checkAll, details, notes, docs, poPdfs, inputOf, activeFlags, flagged, builderText, stateOf, toggle, tagCal, fsLoad, stateOfFinding, version: VER,
-      tracker: TC, trackerLog: () => GM_getValue('tsLog', []),
+      tracker: TC, trackerLog: () => GM_getValue('tsLog', []), rsLoad, rsSave, rsSlim, rs: () => RS,
       // run the check on past jobs without touching their saved results: o = { mode, model, poAs, maxTokens, effort, noSchema, noCtx }
       test: async (jns, o) => { o = o || {}; const out = {};
         await pool([].concat(jns), o.at || 2, async jn => { const k = jn + ':' + (o.tag || o.mode || 'one'); T[k] = { busy: true, at: Date.now() };
