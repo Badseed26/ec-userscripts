@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EC PO check
 // @namespace    ec
-// @version      0.3.3
+// @version      0.3.4
 // @description  PO check button on the AroFlo calendar: reads any builder's PO and WRE's private quotes against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts the jobs into folders (Flags, Check, New changes, Sorting, OK). Flag (costs money, needs you), Check (worth a look, or the customer already OK'd it) and OK, each with the note and PO or quote line it's based on. A job only shows check again when something on it changes. Each check, its flags, Dismiss, Sorting and Sorted, and your notes for it are shared across the PC, the phone and the Hub through Todoist. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running. Read only on AroFlo.
 // @match        https://office.aroflo.com/ims/Site/Calendar/*
 // @grant        GM_xmlhttpRequest
@@ -43,7 +43,7 @@
   const W = !IN_HUB && typeof unsafeWindow != 'undefined' ? unsafeWindow : window;
   if (W.__ecPo || window.top !== window.self) return;
   W.__ecPo = 1;
-  const VER = '0.3.3';
+  const VER = '0.3.4';
   // bump PV only when the prompt or the check's input changes, so a script update doesn't mark every job as changed
   const PV = 'p6';
 
@@ -531,6 +531,19 @@
       RS[k].d = JSON.parse(desc.split('\n').slice(1).join('\n')); rsErr = '';
     } catch (e) { rsErr = String(e.message || e); }
   }
+  // checks this device made before 0.3.4 (or while it couldn't save) go up too, so the others get them: any job here
+  // whose check or notes are newer than the shared one. In the Hub a save only goes from your tap, so it runs on Refresh.
+  let rsPushing = false;
+  async function rsPush() {
+    if (rsPushing || !tdToken()) return 0; rsPushing = true; let n = 0;
+    try {
+      const mine = Object.keys(ST).filter(w => { const s = ST[w]; if (!s || !(s.res || s.notes) || (!s.jn && !s.seen)) return false;
+        const sh = RS[rsId({ jn: s.jn, wrid: w })], d = sh && sh.d;
+        return !d || (s.res && (s.res.at || 0) > ((d.res && d.res.at) || 0)) || (s.notes && (s.notesAt || 0) > (d.notesAt || 0)); });
+      for (const w of mine.slice(0, 40)) { await rsSave({ wrid: w, jn: ST[w].jn, fp: ST[w].fp }); if (rsErr) break; n++; }
+    } finally { rsPushing = false; }
+    return n;
+  }
   const rsNotesT = {};
   const rsNotesLater = job => { clearTimeout(rsNotesT[job.wrid]); rsNotesT[job.wrid] = setTimeout(() => rsSave(job).catch(() => {}), 3000); };
 
@@ -941,6 +954,7 @@ For every entry, quote the note's own words exactly as written (typos and all, u
       await pool(JOBS.filter(j => !j.loaded || Date.now() - j.loaded > 5 * 60e3), 5, j => loadJob(j).catch(e => { j.err = e.message; }));
       await Promise.all([fsLoad(true), rsLoad(true)]);
       JOBS.forEach(j => { inputOf(j); const x = st(j.wrid); x.seen = Date.now(); x.jn = j.jn; x.fp = j.fp; touch(j.wrid); });
+      rsPush().catch(() => {});
       checkFollowUps().then(() => { drawAll(); drawBtn(); tagCal(); }).catch(() => {});
       sortJobs();
       const f = JOBS.filter(j => stateOf(j) == 'flag').length, todo = JOBS.filter(j => /new|changed/.test(stateOf(j))).length;
@@ -1116,7 +1130,7 @@ For every entry, quote the note's own words exactly as written (typos and all, u
     if (MOBILE) { b.classList.add('mob'); fitBtn(); }
     drawBtn(); startCal();
     fsLoad().then(() => { drawBtn(); tagCal(); }).catch(() => {});
-    rsLoad(true).then(() => { drawBtn(); tagCal(); }).catch(() => {});
+    rsLoad(true).then(() => { drawBtn(); tagCal(); if (!IN_HUB) rsPush().catch(() => {}); }).catch(() => {});
   }
   function drawBtn() {
     const b = document.getElementById('ecpo-btn'); if (!b) return;
@@ -1967,7 +1981,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
     }
     const T = W.__ecPoT = W.__ecPoT || {};
     W.ecPoCheck = { scan, jobs: () => JOBS, st, check, checkAll, details, notes, docs, poPdfs, inputOf, activeFlags, flagged, builderText, stateOf, toggle, tagCal, fsLoad, stateOfFinding, version: VER,
-      tracker: TC, trackerLog: () => GM_getValue('tsLog', []), rsLoad, rsSave, rsSlim, rs: () => RS,
+      tracker: TC, trackerLog: () => GM_getValue('tsLog', []), rsLoad, rsSave, rsPush, rsSlim, rs: () => RS,
       // run the check on past jobs without touching their saved results: o = { mode, model, poAs, maxTokens, effort, noSchema, noCtx }
       test: async (jns, o) => { o = o || {}; const out = {};
         await pool([].concat(jns), o.at || 2, async jn => { const k = jn + ':' + (o.tag || o.mode || 'one'); T[k] = { busy: true, at: Date.now() };
