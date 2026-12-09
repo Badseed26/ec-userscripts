@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EC PO check
 // @namespace    ec
-// @version      0.3.6
+// @version      0.3.7
 // @description  PO check button on the AroFlo calendar: reads any builder's PO and WRE's private quotes against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts the jobs into folders (Flags, Check, New changes, Sorting, OK). Flag (costs money, needs you), Check (worth a look, or the customer already OK'd it) and OK, each with the note and PO or quote line it's based on. A job only shows check again when something on it changes. Each check, its flags, Dismiss, Sorting and Sorted, and your notes for it are shared across the PC, the phone and the Hub through Todoist. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running. Read only on AroFlo.
 // @match        https://office.aroflo.com/ims/Site/Calendar/*
 // @grant        GM_xmlhttpRequest
@@ -22,7 +22,7 @@
   // Live updates (23/10): Tampermonkey only checks for a new version every few hours. This checks the repo's latest commit every
   // 2 min (free when nothing's changed) and keeps the newest code here, so a push runs on the next page load. If the new code needs
   // a permission this install hasn't got, or this browser won't run it, the built in copy below runs like before.
-  const __ecName = "ec-po-check", __ecVer = "0.3.6", __ecHave = new Set(["// @connect api.anthropic.com", "// @connect api.github.com", "// @connect api.todoist.com", "// @connect raw.githubusercontent.com", "// @grant GM_getValue", "// @grant GM_setValue", "// @grant GM_xmlhttpRequest", "// @grant unsafeWindow", "// @match https://office.aroflo.com/ims/Site/Calendar/*", "// @run-at document-idle"]);
+  const __ecName = "ec-po-check", __ecVer = "0.3.7", __ecHave = new Set(["// @connect api.anthropic.com", "// @connect api.github.com", "// @connect api.todoist.com", "// @connect raw.githubusercontent.com", "// @grant GM_getValue", "// @grant GM_setValue", "// @grant GM_xmlhttpRequest", "// @grant unsafeWindow", "// @match https://office.aroflo.com/ims/Site/Calendar/*", "// @run-at document-idle"]);
   const __ecInfo0 = typeof GM_info != 'undefined' ? GM_info : null;
   const __ecSay = m => { try { console.log('[live update] ' + __ecName + ': ' + m); } catch (e) {} };
   const __ecCmp = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; } return 0; };
@@ -73,7 +73,7 @@
   }
   if (window.top === window.self) { __ecCheck(); setInterval(__ecCheck, 2 * 60e3 + 5000); }
   if (__ecLive()) return;
-  // ---------- the built in copy (src/ec-po-check.js at 0.3.6) ----------
+  // ---------- the built in copy (src/ec-po-check.js at 0.3.7) ----------
 (function () {
   'use strict';
 
@@ -103,7 +103,7 @@
   const W = !IN_HUB && typeof unsafeWindow != 'undefined' ? unsafeWindow : window;
   if (W.__ecPo || window.top !== window.self) return;
   W.__ecPo = 1;
-  const VER = '0.3.6';
+  const VER = '0.3.7';
   // bump PV only when the prompt or the check's input changes, so a script update doesn't mark every job as changed
   const PV = 'p6';
 
@@ -510,9 +510,20 @@
   const FS_HEAD = 'PO check flag states (Dismiss, Sorting, Sorted), shared between the PC, the phone and the Hub. The PO check script writes this. Don\'t edit.';
   async function fsWrite(o) { await td('POST', 'tasks/' + FLAGS_TASK, { description: FS_HEAD + '\n' + JSON.stringify(o) }); FS = fsPend(JSON.parse(JSON.stringify(o))); fsAt = Date.now(); GM_setValue('fsCache', FS); }
   const words = s => new Set(clean(s).toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(' ').filter(w => w.length > 2 && !/^(the|and|not|on|po|for|with|but)$/.test(w)));
-  const sameish = (a, b) => { const x = words(a), y = words(b); if (!x.size || !y.size) return false; let n = 0; x.forEach(w => { if (y.has(w)) n++; }); return n / Math.min(x.size, y.size) >= 0.6; };
+  // the same issue reworded by a later check: most of the words in common, counted against the longer of the two
+  // (0.3.7: counted against the shorter, "TV point in the living room" matched any other living room flag)
+  const sameish = (a, b) => { const x = words(a), y = words(b); if (!x.size || !y.size) return false; let n = 0; x.forEach(w => { if (y.has(w)) n++; }); return n / Math.max(x.size, y.size) >= 0.7; };
   // a finding's saved state, by key, else by a near match on its wording
-  function savedOf(jn, f) { const m = FS.j[jn] || {}; if (m[f.key]) return { k: f.key, v: m[f.key] }; const k = Object.keys(m).find(x => m[x].w && sameish(m[x].w, f.what)); return k ? { k, v: m[k] } : null; }
+  // 0.3.7 (Ethan 9/12: dismissing the TV point closed the flags either side of it): a saved state goes with its own
+  // finding by key. A reworded match is only for a state left over from an older check, one whose key no finding in
+  // this check has, and only when most of the wording is the same.
+  const curKeys = jn => { const s = Object.values(ST).find(x => x && x.jn == jn && x.res && x.res.findings); return new Set(s ? s.res.findings.map(x => x.key) : []); };
+  function savedOf(jn, f) {
+    const m = FS.j[jn] || {}; if (m[f.key]) return { k: f.key, v: m[f.key] };
+    const cur = curKeys(jn);
+    const k = Object.keys(m).find(x => !cur.has(x) && m[x].w && sameish(m[x].w, f.what));
+    return k ? { k, v: m[k] } : null;
+  }
   // where a finding is at: open, dismissed, sorting (greyed), sorting-due (full colour again), sorted
   function stateOfFinding(job, f) {
     const sv = savedOf(job.jn, f); if (!sv) return { s: 'open' };
