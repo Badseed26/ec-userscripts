@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EC PO check
 // @namespace    ec
-// @version      0.3.8
+// @version      0.3.9
 // @description  PO check button on the AroFlo calendar: reads any builder's PO and WRE's private quotes against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts the jobs into folders (Flags, Check, New changes, Sorting, OK). Flag (costs money, needs you), Check (worth a look, or the customer already OK'd it) and OK, each with the note and PO or quote line it's based on. A job only shows check again when something on it changes. Each check, its flags, Dismiss, Sorting and Sorted, and your notes for it are shared across the PC, the phone and the Hub through Todoist. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running, and with a FieldViser key sends the open jobs to FieldViser's Jobs list on those runs. Read only on AroFlo.
 // @match        https://office.aroflo.com/ims/Site/Calendar/*
 // @grant        GM_xmlhttpRequest
@@ -40,6 +40,7 @@
   //   lock in Todoist stops two devices running it at once).
   // FieldViser (0.3.8): with a FieldViser key under Settings, those runs also send the open jobs to FieldViser's Jobs list
   //   (one batch, the JN as the reference), and a job that's done since goes once more to close there. No key, nothing goes.
+  //   0.3.9: sent straight after the task list loads, so a run cut short has still sent them.
   // Hub: the same file runs as the Hub module. Keys are added by the Hub, the calendar settings and tags go through the
   //   page helper, links open in Hub tabs, and there are no test hooks or key boxes.
 
@@ -47,7 +48,7 @@
   const W = !IN_HUB && typeof unsafeWindow != 'undefined' ? unsafeWindow : window;
   if (W.__ecPo || window.top !== window.self) return;
   W.__ecPo = 1;
-  const VER = '0.3.8';
+  const VER = '0.3.9';
   // bump PV only when the prompt or the check's input changes, so a script update doesn't mark every job as changed
   const PV = 'p6';
 
@@ -1369,7 +1370,7 @@ ${f.extra ? `<div class="sub">For a revised PO: ${esc(f.extra)}</div>` : ''}${ta
     // this core's version: the lock keeps the newest one that has run on each kind of device, and an older copy on the
     // same kind (an AroFlo tab left open in Chrome since before an update) stands by till its page is reloaded (8/12: a
     // 0.2.8 tab closed a card 0.3.8 fixed). By kind, so Chrome's live update never stands the PC Hub down before its build.
-    const CORE_VER = '0.3.14';
+    const CORE_VER = '0.3.15';
     const verCmp = (a, b) => { const x = String(a || '0').split('.').map(Number), y = String(b || '0').split('.').map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d > 0 ? 1 : -1; } return 0; };
     const staleBy = o => { const v = o && o.vers && o.vers[env.dev]; return v && verCmp(v, CORE_VER) > 0 ? v : ''; };
     const LOCK_MS = 15 * 60e3, ALIVE_MS = 75 * 60e3, STEP_MS = 40e3, MAX_NEW = 10, NOTE_MAX = 900;
@@ -1831,18 +1832,21 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       o = o || {}; if (running) return { skip: 'already running' }; running = true;
       const t0 = Date.now(); const out = { dev: env.dev, dry: !!o.dry, plans: [], errors: [], cost: 0 };
       let L = null;
+      // FieldViser (0.3.15): straight after the task list loads, on the 15 minute check and the full run alike, so a run
+      // cut short (the page changed, the Hub updated) has still sent them
+      const fvStep = async () => { if (env.fv && o.fv !== false) out.fv = await fvPush(o.dry).then(f => Object.assign(f, { dry: !!o.dry }), e => { out.errors.push('FieldViser: ' + e.message); return null; }); };
       try {
         if (!o.dry) { const sv = staleBy(await readLock()); if (sv) { out.skip = 'this copy is ' + CORE_VER + ' and ' + sv + ' has run: reload this page'; say('Standing by: a newer Tracker Sync (' + sv + ') has run, reload this page'); return out; } }
         if (!o.dry) { const k = await takeLock(); if (!k.ok) { out.skip = k.why; return out; } L = k.o; } else L = await readLock();
         const S = L.state || {};
         let cards = await trackerCards();
         if (o.newOnly) {
-          await taskIndex(true);
+          await taskIndex(true); await fvStep();
           out.newCards = await newCards(cards, S, o.dry).catch(e => { out.errors.push('new cards: ' + e.message); return []; });
-          if (!o.dry) { L.state = S; await freeLock(L, false, 'new jobs check: ' + (out.newCards.length ? out.newCards.join('; ') : 'nothing new')); L = null; }
+          if (!o.dry) { L.state = S; await freeLock(L, false, 'new jobs check: ' + (out.newCards.length ? out.newCards.join('; ') : 'nothing new') + (out.fv ? ', ' + fvWords(out.fv) : '')); L = null; }
           out.sec = Math.round((Date.now() - t0) / 1000); return out;
         }
-        if (!o.only) { await taskIndex(true); await invoices(true); }
+        if (!o.only) { await taskIndex(true); await fvStep(); await invoices(true); }
         const pick = o.only ? cards.filter(c => jnsOn(c).some(j => o.only.map(String).includes(j))) : cards;
         out.cards = pick.length;
         const pages = {};
@@ -1862,7 +1866,6 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
             (await pool(need, 4, t => taskPage(t.code).then(pg => { pages[t.jn] = pg; }))).forEach(() => {});
             out.phones = await phoneList(cards, pages, o.dry).catch(e => { out.errors.push('phone list: ' + e.message); return 0; });
           }
-          if (env.fv && o.fv !== false) out.fv = await fvPush(o.dry).then(f => Object.assign(f, { dry: !!o.dry }), e => { out.errors.push('FieldViser: ' + e.message); return null; });
         }
         // a full run keeps state only for the cards still open (closed ones are done with)
         if (!o.only && !out.stopped && !o.dry) {
