@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         EC PO check
 // @namespace    ec
-// @version      0.3.7
-// @description  PO check button on the AroFlo calendar: reads any builder's PO and WRE's private quotes against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts the jobs into folders (Flags, Check, New changes, Sorting, OK). Flag (costs money, needs you), Check (worth a look, or the customer already OK'd it) and OK, each with the note and PO or quote line it's based on. A job only shows check again when something on it changes. Each check, its flags, Dismiss, Sorting and Sorted, and your notes for it are shared across the PC, the phone and the Hub through Todoist. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running. Read only on AroFlo.
+// @version      0.3.8
+// @description  PO check button on the AroFlo calendar: reads any builder's PO and WRE's private quotes against what the lads noted on site, plus the job's Todoist card and follow ups, and sorts the jobs into folders (Flags, Check, New changes, Sorting, OK). Flag (costs money, needs you), Check (worth a look, or the customer already OK'd it) and OK, each with the note and PO or quote line it's based on. A job only shows check again when something on it changes. Each check, its flags, Dismiss, Sorting and Sorted, and your notes for it are shared across the PC, the phone and the Hub through Todoist. Also keeps the Todoist job tracker cards up to date (EC Tracker Sync) when the PC Hub isn't running, and with a FieldViser key sends the open jobs to FieldViser's Jobs list on those runs. Read only on AroFlo.
 // @match        https://office.aroflo.com/ims/Site/Calendar/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -10,6 +10,8 @@
 // @grant        unsafeWindow
 // @connect      api.anthropic.com
 // @connect      api.todoist.com
+// @connect      testing.fieldviser.com
+// @connect      fieldviser.com
 // @connect      api.github.com
 // @connect      raw.githubusercontent.com
 // @run-at       document-idle
@@ -22,7 +24,7 @@
   // Live updates (23/10): Tampermonkey only checks for a new version every few hours. This checks the repo's latest commit every
   // 2 min (free when nothing's changed) and keeps the newest code here, so a push runs on the next page load. If the new code needs
   // a permission this install hasn't got, or this browser won't run it, the built in copy below runs like before.
-  const __ecName = "ec-po-check", __ecVer = "0.3.7", __ecHave = new Set(["// @connect api.anthropic.com", "// @connect api.github.com", "// @connect api.todoist.com", "// @connect raw.githubusercontent.com", "// @grant GM_getValue", "// @grant GM_setValue", "// @grant GM_xmlhttpRequest", "// @grant unsafeWindow", "// @match https://office.aroflo.com/ims/Site/Calendar/*", "// @run-at document-idle"]);
+  const __ecName = "ec-po-check", __ecVer = "0.3.8", __ecHave = new Set(["// @connect api.anthropic.com", "// @connect api.github.com", "// @connect api.todoist.com", "// @connect fieldviser.com", "// @connect raw.githubusercontent.com", "// @connect testing.fieldviser.com", "// @grant GM_getValue", "// @grant GM_setValue", "// @grant GM_xmlhttpRequest", "// @grant unsafeWindow", "// @match https://office.aroflo.com/ims/Site/Calendar/*", "// @run-at document-idle"]);
   const __ecInfo0 = typeof GM_info != 'undefined' ? GM_info : null;
   const __ecSay = m => { try { console.log('[live update] ' + __ecName + ': ' + m); } catch (e) {} };
   const __ecCmp = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; } return 0; };
@@ -73,7 +75,7 @@
   }
   if (window.top === window.self) { __ecCheck(); setInterval(__ecCheck, 2 * 60e3 + 5000); }
   if (__ecLive()) return;
-  // ---------- the built in copy (src/ec-po-check.js at 0.3.7) ----------
+  // ---------- the built in copy (src/ec-po-check.js at 0.3.8) ----------
 (function () {
   'use strict';
 
@@ -96,6 +98,8 @@
   //   A Sorting flag is tied to the job's open follow up; ticking that follow up off makes it Sorted.
   // EC Tracker Sync: its home is the PC Hub. This script runs it only when the PC Hub hasn't run it for 75 minutes (a run
   //   lock in Todoist stops two devices running it at once).
+  // FieldViser (0.3.8): with a FieldViser key under Settings, those runs also send the open jobs to FieldViser's Jobs list
+  //   (one batch, the JN as the reference), and a job that's done since goes once more to close there. No key, nothing goes.
   // Hub: the same file runs as the Hub module. Keys are added by the Hub, the calendar settings and tags go through the
   //   page helper, links open in Hub tabs, and there are no test hooks or key boxes.
 
@@ -103,7 +107,7 @@
   const W = !IN_HUB && typeof unsafeWindow != 'undefined' ? unsafeWindow : window;
   if (W.__ecPo || window.top !== window.self) return;
   W.__ecPo = 1;
-  const VER = '0.3.7';
+  const VER = '0.3.8';
   // bump PV only when the prompt or the check's input changes, so a script update doesn't mark every job as changed
   const PV = 'p6';
 
@@ -115,7 +119,7 @@
   const MODELS = { haiku: 'claude-haiku-5-5', sonnet: 'claude-sonnet-5-5', opus: 'claude-opus-5-5' };
   // USD per MTok: input, output, 5 min cache write, cache read
   const AIPRICE = { 'claude-haiku-5-5': [0.1, 0.5, 0.125, 0.01], 'claude-sonnet-5-5': [2, 10, 2.5, 0.1], 'claude-opus-5-5': [4, 20, 5, 0.2] };
-  const DEF = { back: 21, ahead: 14, model: 'opus', mode: 'one', office: 'Lisa Navie', invoiced: false, onlyFlag: false, poAs: 'text', trackerSync: true };
+  const DEF = { back: 21, ahead: 14, model: 'opus', mode: 'one', office: 'Lisa Navie', invoiced: false, onlyFlag: false, poAs: 'text', trackerSync: true, fvBase: 'https://testing.fieldviser.com' };
   const WEEK = 7 * 864e5;
 
   const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -137,6 +141,8 @@
   const keyClean = k => String(k || '').replace(/[\s​-‍⁠﻿]/g, '').replace(/^["']|["']$/g, '');
   const aiKey = () => IN_HUB ? 'hub' : keyClean(GM_getValue('anthropicKey', ''));
   const tdToken = () => IN_HUB ? 'hub' : clean(GM_getValue('todoistToken', ''));
+  // FieldViser (0.3.8): only for the tracker's runs here, in Tampermonkey. In the Hub the EC Tracker Sync module sends them.
+  const fvKey = () => IN_HUB ? '' : keyClean(GM_getValue('fvKey', ''));
   // per job (by wrid): your notes, the last check (its input hash and the AI's answer)
   let ST = GM_getValue('jobs', {});
   const st = w => (ST[w] = ST[w] || { notes: '', at: Date.now() });
@@ -1297,14 +1303,16 @@ For every entry, quote the note's own words exactly as written (typos and all, u
     return `<div class="card set"><div class="cb" style="padding-top:10px">
 <h4>Settings (this device only)</h4>
 ${IN_HUB ? '<div class="sub">Your Anthropic key and Todoist token are kept in the Hub (Account, Keys), never in this script.</div>' : `Anthropic key <input class="in" type="password" data-key="anthropicKey" value="${esc(aiKey())}">
-Todoist token <input class="in" type="password" data-key="todoistToken" value="${esc(tdToken())}">`}
+Todoist token <input class="in" type="password" data-key="todoistToken" value="${esc(tdToken())}">
+FieldViser API key, for the job tracker's runs here (optional) <input class="in" type="password" data-key="fvKey" value="${esc(fvKey())}">
+FieldViser address <input class="in" data-set="fvBase" value="${esc(s.fvBase)}">`}
 AI <select class="in" data-set="model">${[['opus', 'Opus 5.5 at medium (default)'], ['sonnet', 'Sonnet 5.5 at medium'], ['haiku', 'Haiku 5.5 (cheapest)']].map(([k, t]) => `<option value="${k}" ${k == s.model ? 'selected' : ''}>${t}</option>`).join('')}</select>
 How <select class="in" data-set="mode">${[['one', 'One step: the AI reads the notes itself'], ['two', 'Two step: Haiku lists what\'s on site first']].map(([k, t]) => `<option value="${k}" ${k == s.mode ? 'selected' : ''}>${t}</option>`).join('')}</select>
 Office staff, their notes are context not site notes (comma between names) <input class="in" data-set="office" value="${esc(s.office)}">
 <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-set="invoiced" ${s.invoiced ? 'checked' : ''}> Include invoiced and archived tasks</label>
 ${IN_HUB ? `<div class="sub">Checks by itself (jobs EC Notes watch queues): ${esc(GM_getValue('autoNote', '') || 'none yet')}. Today ${money(autoCost())} of $2.00 USD. Tick Runs by itself for EC PO check under Scripts to turn it on.</div>` : ''}
 ${IN_HUB ? '' : `<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-set="trackerSync" ${s.trackerSync ? 'checked' : ''}> Keep the Todoist job tracker up to date when the PC Hub isn't running</label>
-<div class="sub">Tracker sync: ${esc(ts ? (ts.dry ? 'dry run ' : 'last run ') + new Date(ts.at).toLocaleString('en-AU') + ', ' + ts.changed + ' of ' + ts.cards + ' cards changed' : 'not run here yet')}${sb && Date.now() - sb.at < 3 * 60e3 ? ' · standing by, ' + esc(sb.why) : ''}</div>`}
+<div class="sub">Tracker sync: ${esc(ts ? (ts.dry ? 'dry run ' : 'last run ') + new Date(ts.at).toLocaleString('en-AU') + ', ' + ts.changed + ' of ' + ts.cards + ' cards changed' + (ts.fv ? ', ' + ts.fv : '') : 'not run here yet')}${sb && Date.now() - sb.at < 3 * 60e3 ? ' · standing by, ' + esc(sb.why) : ''}</div>`}
 <div class="row"><button class="btn" data-a="set">Done</button></div></div></div>`;
   }
   const KIND = { not_on_po: 'Not on the PO', over_allowance: 'More than the PO allows', removal_not_covered: 'Removal not covered', different_item: 'Different item', extra_visit: 'Extra visit', materials: 'Materials', line_not_done: 'PO line not done', unclear: 'Not clear' };
@@ -1407,7 +1415,8 @@ ${f.extra ? `<div class="sub">For a revised PO: ${esc(f.extra)}</div>` : ''}${ta
   // ==================== EC TRACKER CORE (shared: Hub module ec-tracker-sync and Tampermonkey EC PO check) ====================
   // Keeps the Todoist job tracker cards up to date from AroFlo. Same code in both places, so a fix goes in once.
   // env: { dev: 'pc-hub' | 'chrome' | 'phone', devId, ver, get(k, d), put(k, v), say(msg), on(), td(method, path, body),
-  //        fetch (AroFlo same-site fetch with the sign-in), ai(o) (Claude, may be null) }
+  //        fetch (AroFlo same-site fetch with the sign-in), ai(o) (Claude, may be null), fv(jobs) (FieldViser's job batch,
+  //        may be null: 0.3.14) }
   // Read only on AroFlo (GETs, plus the cf-api reads AroFlo's own pages use). Todoist: the job tracker only. It adds and
   // updates cards and comments, moves cards between sections and closes invoiced close-invoiced cards (comment first).
   // Never deletes anything.
@@ -1420,7 +1429,7 @@ ${f.extra ? `<div class="sub">For a revised PO: ${esc(f.extra)}</div>` : ''}${ta
     // this core's version: the lock keeps the newest one that has run on each kind of device, and an older copy on the
     // same kind (an AroFlo tab left open in Chrome since before an update) stands by till its page is reloaded (8/12: a
     // 0.2.8 tab closed a card 0.3.8 fixed). By kind, so Chrome's live update never stands the PC Hub down before its build.
-    const CORE_VER = '0.3.13';
+    const CORE_VER = '0.3.14';
     const verCmp = (a, b) => { const x = String(a || '0').split('.').map(Number), y = String(b || '0').split('.').map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d > 0 ? 1 : -1; } return 0; };
     const staleBy = o => { const v = o && o.vers && o.vers[env.dev]; return v && verCmp(v, CORE_VER) > 0 ? v : ''; };
     const LOCK_MS = 15 * 60e3, ALIVE_MS = 75 * 60e3, STEP_MS = 40e3, MAX_NEW = 10, NOTE_MAX = 900;
@@ -1818,6 +1827,24 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       const pts = [scope && '- ' + scope, site && '- Site contact ' + site, info && '- Site info: ' + info, '- Card added ' + dm(new Date()) + ' by EC Tracker Sync'].filter(Boolean);
       return { project_id: TRACK, section_id: SEC.booked, content: addr || ('JN ' + t.jn), description: head + '\n' + pts.join('\n'), labels: [isCompany(t.client) ? 'close-invoiced' : 'manual'] };
     }
+    // ---------- FieldViser (0.3.14): every open AroFlo job in the business's Jobs list, through env.fv ----------
+    // env.fv(jobs) posts one batch (500 at most) and answers its counts; it's only set where a FieldViser key is (the PC
+    // Hub, Chrome with a key). The batch writes only what changed, so an hourly run moves nothing that didn't. A job sent
+    // open last time that's done now goes once more with its status, which closes it there.
+    const FV_OPEN = /^(NOT_STARTED|IN_PROGRESS|ON_HOLD)$/;
+    const fvJob = t => { const a = addrOf(t.name); return { ref: t.jn, title: a || t.name || ('JN ' + t.jn), address: a, client: t.client || '', status: statWord(t), po: t.cust || '' }; };
+    async function fvPush(dry) {
+      const idx = await taskIndex();
+      const open = [...idx.values()].filter(t => FV_OPEN.test(t.status) && !/wired rite/i.test(t.client) && !/^hub save test/i.test(t.name));
+      const shut = [...new Set(env.get('fvOpen', []).map(String))].map(j => idx.get(j)).filter(t => t && !FV_OPEN.test(t.status));
+      const jobs = open.concat(shut).map(fvJob);
+      const r = { open: open.length, shut: shut.length, added: 0, updated: 0, unchanged: 0, refused: 0 };
+      if (dry) return r;
+      for (let i = 0; i < jobs.length; i += 500) { const a = (await env.fv(jobs.slice(i, i + 500))) || {}; ['added', 'updated', 'unchanged', 'refused'].forEach(k => { r[k] += +a[k] || 0; }); }
+      env.put('fvOpen', open.map(t => t.jn));
+      return r;
+    }
+    const fvWords = f => f ? 'FieldViser ' + f.open + ' open' + (f.shut ? ', ' + f.shut + ' closed' : '') + (f.dry ? ' to send' : ', ' + (f.added + f.updated) + ' saved' + (f.refused ? ', ' + f.refused + ' refused' : '')) : '';
     async function newCards(cards, S, dry) {
       const carded = new Set(); cards.forEach(c => cardedOn(c).forEach(j => carded.add(j)));
       let floor = +env.get('floor', 0); if (!floor) { floor = Math.max(0, ...[...carded].map(Number)); env.put('floor', floor); }
@@ -1895,6 +1922,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
             (await pool(need, 4, t => taskPage(t.code).then(pg => { pages[t.jn] = pg; }))).forEach(() => {});
             out.phones = await phoneList(cards, pages, o.dry).catch(e => { out.errors.push('phone list: ' + e.message); return 0; });
           }
+          if (env.fv && o.fv !== false) out.fv = await fvPush(o.dry).then(f => Object.assign(f, { dry: !!o.dry }), e => { out.errors.push('FieldViser: ' + e.message); return null; });
         }
         // a full run keeps state only for the cards still open (closed ones are done with)
         if (!o.only && !out.stopped && !o.dry) {
@@ -1904,9 +1932,9 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
         }
         out.changed = out.plans.filter(p => !p.unchanged && !p.skip).length;
         out.sec = Math.round((Date.now() - t0) / 1000);
-        if (!o.dry) { L.state = S; await freeLock(L, !o.only, (o.only ? 'jobs ' + o.only.join(',') + ': ' : '') + out.changed + ' of ' + out.cards + ' cards changed' + (out.newCards && out.newCards.length ? ', ' + out.newCards.length + ' new' : '') + (out.errors.length ? ', ' + out.errors.length + ' problems' : '') + ', ' + out.sec + 's'); L = null; }
-        say((o.dry ? 'Dry run: ' : 'Synced: ') + out.changed + ' of ' + out.cards + ' cards changed, ' + out.sec + 's' + (out.errors.length ? ', problems: ' + out.errors.slice(0, 2).join('; ') : ''));
-        env.put('lastRun', { at: Date.now(), dry: !!o.dry, changed: out.changed, cards: out.cards, errors: out.errors.slice(0, 3) });
+        if (!o.dry) { L.state = S; await freeLock(L, !o.only, (o.only ? 'jobs ' + o.only.join(',') + ': ' : '') + out.changed + ' of ' + out.cards + ' cards changed' + (out.newCards && out.newCards.length ? ', ' + out.newCards.length + ' new' : '') + (out.fv ? ', ' + fvWords(out.fv) : '') + (out.errors.length ? ', ' + out.errors.length + ' problems' : '') + ', ' + out.sec + 's'); L = null; }
+        say((o.dry ? 'Dry run: ' : 'Synced: ') + out.changed + ' of ' + out.cards + ' cards changed' + (out.fv ? ', ' + fvWords(out.fv) : '') + ', ' + out.sec + 's' + (out.errors.length ? ', problems: ' + out.errors.slice(0, 2).join('; ') : ''));
+        env.put('lastRun', { at: Date.now(), dry: !!o.dry, changed: out.changed, cards: out.cards, fv: fvWords(out.fv), errors: out.errors.slice(0, 3) });
       } catch (e) { out.errors.push(String(e.message || e)); say('Problem: ' + String(e.message || e).slice(0, 160)); if (L && !o.dry) { try { await freeLock(L, false, 'stopped: ' + String(e.message || e).slice(0, 80)); } catch (er) {} } }
       finally { running = false; }
       return out;
@@ -1932,7 +1960,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
               env.put('reqDone', o.req.at);
               const r = await syncAll({ dry: o.req.mode === 'dry' });
               if (o.req.mode === 'dry') { const n = await readLock(); n.done = env.dev + ' ' + stamp() + ' DRY: ' + (r.skip || (r.changed + ' of ' + r.cards + ' cards would change')) + (r.errors.length ? ', problems: ' + r.errors.slice(0, 2).join('; ') : ''); await writeLock(n);
-                await td('POST', 'comments', { task_id: LOCK_TASK, content: (env.dev + ' dry run ' + stamp() + '\n' + r.plans.filter(p => !p.unchanged).slice(0, 40).map(p => 'JN ' + p.jn + ': ' + (p.skip || p.changes.join(' / '))).join('\n') + (r.newCards && r.newCards.length ? '\n' + r.newCards.join('\n') : '')).slice(0, 14000) }); }
+                await td('POST', 'comments', { task_id: LOCK_TASK, content: (env.dev + ' dry run ' + stamp() + '\n' + r.plans.filter(p => !p.unchanged).slice(0, 40).map(p => 'JN ' + p.jn + ': ' + (p.skip || p.changes.join(' / '))).join('\n') + (r.newCards && r.newCards.length ? '\n' + r.newCards.join('\n') : '') + (r.fv ? '\n' + fvWords(r.fv) : '')).slice(0, 14000) }); }
               env.put('lastFull', Date.now()); env.put('lastNew', Date.now()); return;
             }
           }
@@ -1958,7 +1986,7 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       setInterval(tick, Math.max(1000, +env.get('tickMs', 30000) || 30000));
     }
 
-    return { CORE_VER, verCmp, staleBy, aiCap, aiSpent, aiAdd, aiCall, cardComments, peopleComments, commentsText, syncAll, syncJob, refreshCard, jobData, trackerCards, readLock, takeLock, freeLock, taskIndex, invoices, notesOf, jnsOn, start, partsOf, dataLine, headerFor, parseLock, lockText, myTurn,
+    return { CORE_VER, verCmp, staleBy, fvPush, fvJob, aiCap, aiSpent, aiAdd, aiCall, cardComments, peopleComments, commentsText, syncAll, syncJob, refreshCard, jobData, trackerCards, readLock, takeLock, freeLock, taskIndex, invoices, notesOf, jnsOn, start, partsOf, dataLine, headerFor, parseLock, lockText, myTurn,
       card: async jn => (await trackerCards()).find(c => jnsOn(c).includes(String(jn))) || null };
   }
   // ==================== end of EC TRACKER CORE ====================
@@ -1966,6 +1994,14 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
   // ---------- EC Tracker Sync: the one job sync before a check everywhere, and the hourly runs here in Tampermonkey only
   // (in the Hub the hourly runs are the EC Tracker Sync module's) ----------
   let TC = null, TCENV = null;
+  async function fvBatch(jobs) {
+    const r = await gm({ method: 'POST', url: String(S().fvBase || DEF.fvBase).replace(/\/+$/, '') + '/api/v1/jobs/batch', timeout: 90000,
+      headers: { Authorization: 'Bearer ' + fvKey(), 'Content-Type': 'application/json' }, data: JSON.stringify({ source: 'aroflo', jobs }) });
+    let j = null; try { j = JSON.parse(r.responseText); } catch (e) {}
+    if (r.status === 401 || r.status === 403) throw new Error('FieldViser key not accepted' + (j && j.error && j.error.message ? ': ' + j.error.message : ''));
+    if (r.status < 200 || r.status >= 300) throw new Error('FieldViser said ' + r.status + (j && j.error && j.error.message ? ': ' + j.error.message : ''));
+    return j;
+  }
   {
     const isPhone = /iPhone|iPad|iPod|Android/.test(navigator.userAgent || '') || (/Mac/.test(navigator.platform || '') && navigator.maxTouchPoints > 1);
     const devId = () => { let d = GM_getValue('tsDev', ''); if (!d) { d = (isPhone ? 'phone' : IN_HUB ? 'pc-hub' : 'chrome') + '-' + Math.random().toString(36).slice(2, 8); GM_setValue('tsDev', d); } return d; };
@@ -1974,6 +2010,8 @@ Rewrite the card's dot points so they tell the current story of the job. Up to 5
       say: m => { const l = GM_getValue('tsLog', []); l.push(new Date().toLocaleString('en-AU', { hour12: true }).replace(',', '') + ' ' + m); while (l.length > 60) l.shift(); GM_setValue('tsLog', l); try { console.log('[EC Tracker Sync] ' + m); } catch (e) {} },
       on: () => (IN_HUB ? (() => { try { return !hub.stopped(); } catch (e) { return false; } })() : !!S().trackerSync) && !!tdToken(),
       td, fetch: (u, o) => pageFetch(u, o),
+      // the open jobs to FieldViser's Jobs list after a full run, only with a FieldViser key (0.3.8)
+      get fv() { return fvKey() ? fvBatch : null; },
       ai: o => aiKey() ? claude({ model: o.model, system: o.system, content: [{ type: 'text', text: o.text }], maxTokens: o.maxTokens, schema: o.schema, effort: o.think ? 'medium' : 'low', thinkingOff: !o.think }).then(r => ({ json: r.json, cost: r.cost, usage: r.usage })) : Promise.resolve(null) };
     TC = ecTrackerCore(TCENV);
     if (!IN_HUB && tdToken()) TC.start();
