@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         EC solar orders
 // @namespace    ec
-// @version      0.8
-// @description  Solar orders button on the AroFlo calendar: lists the solar replacement jobs booked in the next X days with the lads' notes, the PO, photos and your notes, works out the panels and inverter from the label photos and notes (Haiku sorts the photos, Opus reads them), adds rails and TIN kits by rule, matches it all on Tradezone with Gold Coast stock, runs a checklist, keeps approved orders in Todoist and loads one job at a time into the Tradezone cart with the PO ref. Never orders, you do that.
+// @version      0.9
+// @description  Tradezone orders button on the AroFlo calendar, with Solar and Other jobs tabs. Solar lists the solar replacement jobs booked in the next X days with the lads' notes, the PO, photos and your notes, works out the panels and inverter from the label photos and notes (Haiku sorts the photos, Opus reads them), adds rails and TIN kits by rule, matches it all on Tradezone with Gold Coast stock, runs a checklist, keeps approved orders in Todoist and loads one job at a time into the Tradezone cart with the PO ref. Other jobs lists every job booked in the next X days (plus a stock order): the AI works out the materials from the notes, or you just add the lines yourself. The button flashes red when an approved order for a job booked today or the next working day hasn't been marked placed. Never orders, you do that.
 // @match        https://office.aroflo.com/ims/Site/Calendar/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -25,7 +25,7 @@
   // Live updates (23/10): Tampermonkey only checks for a new version every few hours. This checks the repo's latest commit every
   // 2 min (free when nothing's changed) and keeps the newest code here, so a push runs on the next page load. If the new code needs
   // a permission this install hasn't got, or this browser won't run it, the built in copy below runs like before.
-  const __ecName = "ec-solar-orders", __ecVer = "0.8", __ecHave = new Set(["// @connect api.anthropic.com", "// @connect api.github.com", "// @connect api.todoist.com", "// @connect raw.githubusercontent.com", "// @connect www.tradezone.com.au", "// @grant GM_deleteValue", "// @grant GM_getValue", "// @grant GM_listValues", "// @grant GM_setValue", "// @grant GM_xmlhttpRequest", "// @grant unsafeWindow", "// @match https://office.aroflo.com/ims/Site/Calendar/*", "// @run-at document-idle"]);
+  const __ecName = "ec-solar-orders", __ecVer = "0.9", __ecHave = new Set(["// @connect api.anthropic.com", "// @connect api.github.com", "// @connect api.todoist.com", "// @connect raw.githubusercontent.com", "// @connect www.tradezone.com.au", "// @grant GM_deleteValue", "// @grant GM_getValue", "// @grant GM_listValues", "// @grant GM_setValue", "// @grant GM_xmlhttpRequest", "// @grant unsafeWindow", "// @match https://office.aroflo.com/ims/Site/Calendar/*", "// @run-at document-idle"]);
   const __ecInfo0 = typeof GM_info != 'undefined' ? GM_info : null;
   const __ecSay = m => { try { console.log('[live update] ' + __ecName + ': ' + m); } catch (e) {} };
   const __ecCmp = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; } return 0; };
@@ -76,7 +76,7 @@
   }
   if (window.top === window.self) { __ecCheck(); setInterval(__ecCheck, 2 * 60e3 + 5000); }
   if (__ecLive()) return;
-  // ---------- the built in copy (src/ec-solar-orders.js at 0.8) ----------
+  // ---------- the built in copy (src/ec-solar-orders.js at 0.9) ----------
 
 // ---------- one off (18/11/2026): moves this device's saved data over from the old names. Take this block out once every device has run it ----------
 try {
@@ -97,7 +97,14 @@ try {
   // Tradezone: search pages for the products (signed in prices), the product page for Gold Coast stock, and the cart's own
   //   calls: /checkout/cart/add/product/<id>/?options=cart&qty=N&location=DC1 and /checkout/cart/updateCustomerOrderReference.
   //   It only loads into an empty cart and never checks out.
-  // Todoist: approved orders sit in job tracker > Solar orders so the PC and phone see the same list.
+  // Todoist: approved orders sit in job tracker > Tradezone orders (was Solar orders, renamed by 0.9) so the PC and phone
+  //   see the same list. An open task there is an approved order that hasn't been placed; Mark placed closes it.
+  // Other jobs tab (9/12): every job booked in the next X days that isn't a solar replacement, plus a stock order with no job.
+  //   Work it out sends the description, the lads' notes, your notes and the PO to Opus (medium) for a material list, or
+  //   + Add a line puts in what you know is needed with no AI at all. Same checklist, approve, cart and Mark placed as solar.
+  // Red flash (9/12): every 10 min on the calendar it reads today to the next working day off the calendar feed and the open
+  //   Todoist orders (no AI, no task reads). An approved order for a job booked in that window that isn't placed turns the
+  //   button red and flashing, with a count.
 
   const W = typeof unsafeWindow != 'undefined' ? unsafeWindow : window;
   if (W.__ecSolar || window.top !== window.self) return;
@@ -106,12 +113,12 @@ try {
   const ORANGE = '#e8731a', GREY = '#4a4541';
   const TZ = 'https://www.tradezone.com.au';
   const TRACK = '6hfHgcxH8W9q4qf5';          // Todoist: job tracker
-  const SEC_NAME = 'Solar orders';
+  const SEC_NAME = 'Tradezone orders', OLD_SEC = 'Solar orders';
   const TDA = 'https://api.todoist.com/api/v1/';
   const AI = { sort: 'claude-haiku-5-5', read: 'claude-opus-5-5' };
   const AIPRICE = { 'claude-opus-5-5': [4, 20, 5, 0.2], 'claude-haiku-5-5': [0.1, 0.5, 0.125, 0.01] };   // USD per MTok: in, out, cache write, cache read
   const TZLOC = { 'Gold Coast': 'DC1', Melbourne: 'DC3', Sydney: 'DC5', Perth: 'DC6', Brisbane: 'DC7', Adelaide: 'DC8' };
-  const DEF = { days: 14, rail: 'PW4700RAIL', kit: 'PW-6P-30&35MM-TIN-BLK', branch: 'Gold Coast', others: false, done: false };
+  const DEF = { days: 14, rail: 'PW4700RAIL', kit: 'PW-6P-30&35MM-TIN-BLK', branch: 'Gold Coast', others: false, done: false, tab: 'solar' };
 
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const clean = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
@@ -361,6 +368,59 @@ Answer with JSON only:
     return r;
   }
 
+  // ---------- Other jobs: materials off the notes (9/12) ----------
+  const GEN_SYS = `You work out the materials to order from Tradezone (an Australian electrical wholesaler) for one job of an electrical contractor in Queensland.
+Read every source. Ethan's notes for this order win when sources clash, and if they list items, order just those plus anything they plainly need. The lads' notes are what they found on site. The task description and the PO say what's to be done.
+List only what has to be bought for this job: the main gear and the cable, conduit and fittings the work needs. Leave out labour, tools, small sundries (screws, saddles, tape, cable ties), anything the notes say is already on site, supplied by others or in the van, and anything for work that's already been done.
+Quantities in the units Tradezone sells them in: TPS by the 100m roll (0.5 rounds up to 1), conduit by the 4m length, fittings, breakers and RCBOs by count. Round up sensibly.
+Ethan's rules: duct on an aircon job is 80mm Aussie duct. Pipe for a split system is the pair coil sized for that unit. An isolator at a split's outdoor unit is a weatherproof 2 pole isolator rated for that unit.
+For each line give 1 to 3 short search terms a sparky would type into the Tradezone search box, most specific first. If the notes give an exact product code, put it first.
+"source" says where it came from in a few words, e.g. "PO line 3", "Lachie's note 4/12", "Ethan's notes". "inferred": true for anything the notes don't name but the job plainly needs (a breaker for a new circuit, cable for a new GPO), with the reason in source.
+"checks": anything Ethan should look at before ordering, a few words each. If there's nothing to order, give no lines and say why in checks.
+Answer with JSON only:
+{"lines":[{"qty":3,"need":"double GPO white","terms":["double gpo white","dbl gpo"],"source":"PO line 2","inferred":false}],"checks":[]}`;
+
+  async function readGeneral(job, say, force) {
+    const s = st(job.wrid);
+    const pdf = poPdf(job);
+    const noteTxt = (job.notes || []).map(n => n.when + ' ' + n.who + ': ' + n.text).join('\n\n');
+    const text = [
+      job.stock ? 'THIS IS A STOCK ORDER (van and shelf stock), NOT FOR A JOB.' : 'TASK: ' + strip(job.name || ''),
+      job.stock ? '' : 'TASK DESCRIPTION:\n' + strip(job.desc || '(none)'),
+      job.quoteDesc ? 'QUOTE DESCRIPTION:\n' + strip(job.quoteDesc) : '',
+      job.stock ? '' : 'NOTES ON THE TASK (newest first):\n' + (strip(noteTxt) || '(none)'),
+      s.notes ? 'ETHAN\'S NOTES FOR THIS ORDER:\n' + strip(s.notes) : '',
+    ].filter(Boolean).join('\n\n');
+    if (job.stock && !clean(s.notes)) throw new Error('Type what the stock order needs in your notes first, or just + Add a line');
+    const key = hashOf([text, pdf ? pdf.id : ''].join('|'));
+    if (!force && s.gplan && s.gplan.key == key) { say('Nothing\'s changed since the last run, reusing it (no AI cost)…'); return s.gplan.r; }
+    const content = [{ type: 'text', text }];
+    if (pdf && pdf.size < 4.5e6) { say('Grabbing the PO…'); try { content.push({ type: 'text', text: 'The builder\'s PO:' }); content.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: await b64(await afBlob(pdf.orig)) } }); } catch (e) { content.pop(); } }
+    say('Working out the materials (Opus)…');
+    const r = await claude(AI.read, GEN_SYS, content, 3000, 'medium');
+    s.gplan = { key, r, at: Date.now() }; touch(job.wrid);
+    return r;
+  }
+  async function workOutOther(job, force) {
+    const say = t => { job.msg = t; draw(job.wrid); };
+    const s = st(job.wrid);
+    job.busy = true; job.err = '';
+    try {
+      if (!job.loaded && !job.stock) await loadJob(job);
+      const r = await readGeneral(job, say, force);
+      say('Matching on Tradezone…');
+      const lines = (r.lines || []).filter(l => clean(l.need)).map(l => ({ kind: 'item', qty: Math.max(1, Math.ceil(+l.qty || 1)), need: clean(l.need), terms: l.terms || [], source: clean(l.source), inferred: !!l.inferred }));
+      await pool(lines, 3, l => match(l));
+      // lines you added yourself stay on a re-run
+      const mine = (s.mode == 'other' ? s.lines || [] : []).filter(l => l.kind == 'extra');
+      s.lines = lines.map(slimLine).concat(mine); s.mode = 'other';
+      s.ai = { kind: 'other', existing: [], phase: '', tile: false, po: [], checks: r.checks || [], cost: r._cost || 0 };
+      s.checked = {}; touch(job.wrid);
+      job.msg = lines.length ? '' : 'The AI found nothing to order. Its reason is in the checklist.';
+    } catch (e) { job.err = String(e.message || e); job.msg = ''; }
+    job.busy = false; draw(job.wrid);
+  }
+
   // ---------- Tradezone ----------
   const tzOut = r => /customer\/account\/login/.test(r && r.finalUrl || '');
   const sCache = {};
@@ -474,7 +534,7 @@ Answer with JSON only:
         lines.push({ kind: 'rail', qty: Math.ceil(panels / 2), need: 'Rails (' + panels + ' panels ÷ 2)', source: 'rule', pick: rail, cand: rail ? [rail] : [], how: rail ? 'rule' : '' });
         lines.push({ kind: 'kit', qty: Math.ceil(panels / 6), need: 'TIN kits (1 per 6 panels)', source: 'rule', pick: kit, cand: kit ? [kit] : [], how: kit ? 'rule' : '' });
       }
-      s.lines = lines.map(slimLine); s.ai = { existing: r.existing || [], phase: r.phase || 'unknown', tile: !!r.tile, tile_why: r.tile_why || '', po: r.po || [], checks: r.checks || [], panels, cost: r._cost || 0 };
+      s.lines = lines.map(slimLine); s.mode = 'solar'; s.ai = { existing: r.existing || [], phase: r.phase || 'unknown', tile: !!r.tile, tile_why: r.tile_why || '', po: r.po || [], checks: r.checks || [], panels, cost: r._cost || 0 };
       s.checked = {}; touch(job.wrid);
       job.msg = '';
     } catch (e) { job.err = String(e.message || e); job.msg = ''; }
@@ -486,21 +546,24 @@ Answer with JSON only:
   // checklist: only the ones that apply to this job, each one ticked or agreed past before the cart
   function checks(job) {
     const s = st(job.wrid), a = s.ai, out = [];
-    if (!a) return out;
-    const all = [job.desc, job.quoteDesc, (job.notes || []).map(n => n.text).join(' '), s.notes].join(' ');
-    if (a.tile || /\btiled\b|\btiles?\s+roof|roof[^.\n]{0,25}\btiles?\b/i.test(all)) out.push({ k: 'tile', t: 'Tile roof mentioned' + (a.tile_why ? ' (' + a.tile_why + ')' : '') + '. TIN kits loaded', red: true });
-    const lp = labelPhotos(job);
-    if (!lp.some(x => x.tag == 'inverter')) out.push({ k: 'noinv', t: 'No inverter label photo found. Inverter is off the notes or PO' });
-    if (!lp.some(x => x.tag == 'panel')) out.push({ k: 'nopan', t: 'No panel label photo found. Panels are off the notes or PO' });
-    if (s.multi) out.push({ k: 'multi', t: 'More than 1 panel type or inverter: every label marked and every group on the order?' });
-    if (a.phase == 'unknown') out.push({ k: 'phase', t: 'Single or 3 phase not stated, check the inverter' });
+    if (!a && !(s.lines || []).length) return out;
+    const solar = (s.mode || 'solar') == 'solar' && !!a;
+    if (solar) {
+      const all = [job.desc, job.quoteDesc, (job.notes || []).map(n => n.text).join(' '), s.notes].join(' ');
+      if (a.tile || /\btiled\b|\btiles?\s+roof|roof[^.\n]{0,25}\btiles?\b/i.test(all)) out.push({ k: 'tile', t: 'Tile roof mentioned' + (a.tile_why ? ' (' + a.tile_why + ')' : '') + '. TIN kits loaded', red: true });
+      const lp = labelPhotos(job);
+      if (!lp.some(x => x.tag == 'inverter')) out.push({ k: 'noinv', t: 'No inverter label photo found. Inverter is off the notes or PO' });
+      if (!lp.some(x => x.tag == 'panel')) out.push({ k: 'nopan', t: 'No panel label photo found. Panels are off the notes or PO' });
+      if (s.multi) out.push({ k: 'multi', t: 'More than 1 panel type or inverter: every label marked and every group on the order?' });
+      if (a.phase == 'unknown') out.push({ k: 'phase', t: 'Single or 3 phase not stated, check the inverter' });
+    }
     (s.lines || []).forEach((l, i) => {
       if (l.inferred) out.push({ k: 'inf' + i + l.need, t: 'Inferred: ' + l.need + (l.source ? ' (' + l.source + ')' : '') });
       if (l.pick && l.pick.bq != null && l.pick.bq < l.qty) out.push({ k: 'stk' + i + l.pick.code + l.qty, t: (l.pick.code || l.need) + ': only ' + l.pick.bq + ' at ' + S().branch + ', need ' + l.qty + (l.pick.back ? ' (back in ' + l.pick.back + ')' : ''), red: true });
-      if (l.pick && l.how == 'best match' && (l.kind == 'panel' || l.kind == 'inverter')) out.push({ k: 'mt' + i + l.pick.code, t: 'Check the match: ' + l.need + ' → ' + l.pick.name });
+      if (l.pick && l.how == 'best match' && (solar ? (l.kind == 'panel' || l.kind == 'inverter') : l.kind == 'item')) out.push({ k: 'mt' + i + l.pick.code, t: 'Check the match: ' + l.need + ' → ' + l.pick.name });
     });
     (job.others || []).forEach(o => out.push({ k: 'oth' + o.jn, t: 'Other task at this address: JN ' + o.jn + ' ' + o.task + ' (' + o.status + ')', red: true }));
-    (a.checks || []).forEach((c, i) => out.push({ k: 'ai' + i + hashOf(c), t: c }));
+    ((a && a.checks) || []).forEach((c, i) => out.push({ k: 'ai' + i + hashOf(c), t: c }));
     return out;
   }
   const blockers = job => { const s = st(job.wrid), b = [];
@@ -513,12 +576,16 @@ Answer with JSON only:
 
   // ---------- Todoist: approved orders, shared across devices ----------
   let SEC = GM_getValue('secId', ''), approved = {};
+  // 0.9 renames the old Solar orders section to Tradezone orders (same section, same tasks), once per device
   async function section() {
-    if (SEC) return SEC;
+    if (SEC && GM_getValue('secNamed', 0)) return SEC;
     const r = await td('GET', 'sections?project_id=' + TRACK);
-    const f = (r && (r.results || r) || []).find(x => x.name == SEC_NAME);
+    const list = (r && (r.results || r) || []);
+    let f = list.find(x => x.name == SEC_NAME);
+    const old = list.find(x => x.name == OLD_SEC);
+    if (!f && old) { await td('POST', 'sections/' + old.id, { name: SEC_NAME }); f = old; }
     SEC = f ? f.id : (await td('POST', 'sections', { name: SEC_NAME, project_id: TRACK })).id;
-    GM_setValue('secId', SEC); return SEC;
+    GM_setValue('secId', SEC); GM_setValue('secNamed', 1); return SEC;
   }
   async function loadApproved() {
     if (!tdToken()) return;
@@ -533,37 +600,41 @@ Answer with JSON only:
   function apText(job) {
     const s = st(job.wrid);
     const lines = (s.lines || []).filter(l => l.pick).map(l => l.qty + ' x ' + l.pick.name + ' [' + l.pick.code + ']' + (l.pick.price ? ' ' + money(l.pick.price) + ' ex' : ''));
-    const d = { v: 1, w: job.wrid, jn: job.jn, name: job.name, first: job.first, ref: s.ref || '', at: Date.now(), l: (s.lines || []).filter(l => l.pick).map(l => ({ k: l.kind, q: l.qty, n: l.need, id: l.pick.id, c: l.pick.code, nm: l.pick.name, p: l.pick.price, h: l.pick.href })) };
-    return 'JN ' + job.jn + ' | wrid ' + job.wrid + ' | first visit ' + (job.first ? dShort(job.first) : '?') + ' | PO ref ' + (s.ref || '(blank)') + '\n' + lines.join('\n') + '\nTotal ' + money(total(s)) + ' ex GST\ndata: ' + JSON.stringify(d);
+    const d = { v: 1, t: s_mode(job), w: job.wrid, jn: job.jn, name: job.name, first: job.first, ref: s.ref || '', at: Date.now(), l: (s.lines || []).filter(l => l.pick).map(l => ({ k: l.kind, q: l.qty, n: l.need, id: l.pick.id, c: l.pick.code, nm: l.pick.name, p: l.pick.price, h: l.pick.href })) };
+    return (job.stock ? 'Stock order, no job' : 'JN ' + job.jn + ' | wrid ' + job.wrid + ' | first visit ' + (job.first ? dShort(job.first) : '?')) + ' | PO ref ' + (s.ref || '(blank)') + '\n' + lines.join('\n') + '\nTotal ' + money(total(s)) + ' ex GST\ndata: ' + JSON.stringify(d);
   }
   async function approve(job) {
     if (!tdToken()) { job.err = 'Add your Todoist token under Settings to keep approved orders'; return draw(job.wrid); }
     job.busy = true; job.msg = 'Saving to Todoist…'; draw(job.wrid);
     try {
       const sec = await section(), ap = approved[job.wrid];
-      const content = 'Solar order: ' + street(job) + ' (JN ' + job.jn + ')', description = apText(job);
+      const content = job.stock ? 'Stock order (Tradezone)' : ((s_mode(job) == 'solar' ? 'Solar order: ' : 'Tradezone order: ') + street(job) + ' (JN ' + job.jn + ')'), description = apText(job);
       if (ap) await td('POST', 'tasks/' + ap.id, { content, description });
       else { const t = await td('POST', 'tasks', { content, description, project_id: TRACK, section_id: sec }); approved[job.wrid] = { id: t.id }; }
       approved[job.wrid].d = JSON.parse(description.match(/^data: (.*)$/m)[1]);
       job.msg = 'Approved and saved to Todoist.';
     } catch (e) { job.err = String(e.message || e); job.msg = ''; }
-    job.busy = false; draw(job.wrid);
+    job.busy = false; draw(job.wrid); urgentCheck();
   }
+  const s_mode = job => job.stock ? 'stock' : (st(job.wrid).mode || 'solar');
   async function markOrdered(job) {
     const s = st(job.wrid), ap = approved[job.wrid];
-    job.busy = true; job.msg = 'Marking it ordered…'; draw(job.wrid);
+    job.busy = true; job.msg = 'Marking it placed…'; draw(job.wrid);
     try {
-      if (ap && tdToken()) { await td('POST', 'comments', { task_id: ap.id, content: 'Ordered ' + new Date().toLocaleDateString('en-AU') + ', PO ref ' + (s.ref || '(blank)') + ', ' + money(total(s)) + ' ex' }); await td('POST', 'tasks/' + ap.id + '/close'); delete approved[job.wrid]; }
-      s.ordered = Date.now(); touch(job.wrid); job.msg = 'Marked ordered.';
+      if (ap && tdToken()) { await td('POST', 'comments', { task_id: ap.id, content: 'Placed ' + new Date().toLocaleDateString('en-AU') + ', PO ref ' + (s.ref || '(blank)') + ', ' + money(total(s)) + ' ex' }); await td('POST', 'tasks/' + ap.id + '/close'); delete approved[job.wrid]; }
+      s.ordered = Date.now(); touch(job.wrid); job.msg = 'Marked placed.';
+      // the stock order starts fresh once it's placed
+      if (job.stock) { delete ST[job.wrid]; save(); job.msg = 'Stock order marked placed. It\'s clear for the next one.'; }
     } catch (e) { job.err = String(e.message || e); job.msg = ''; }
-    job.busy = false; if (st(job.wrid).ordered && !S().done) drawAll(); else draw(job.wrid);
+    job.busy = false; urgentCheck(); if (st(job.wrid).ordered && !S().done) drawAll(); else draw(job.wrid);
   }
   // an approved order from another device fills in this device's lines
   function fromApproved(job) {
     const ap = approved[job.wrid], s = st(job.wrid);
     if (!ap || !ap.d || (s.lines && s.lines.length && (s.approvedAt || 0) >= ap.d.at)) return;
     s.lines = ap.d.l.map(x => ({ kind: x.k, qty: x.q, need: x.n, source: 'approved', pick: { id: x.id, code: x.c, name: x.nm, price: x.p, href: x.h, bq: null }, cand: [] }));
-    s.ref = ap.d.ref || s.ref; s.approvedAt = ap.d.at; s.ai = s.ai || { existing: [], phase: 'single', tile: false, po: [], checks: [] };
+    s.ref = ap.d.ref || s.ref; s.approvedAt = ap.d.at; s.mode = ap.d.t == 'other' || ap.d.t == 'stock' ? 'other' : 'solar';
+    s.ai = s.ai || { kind: s.mode, existing: [], phase: 'single', tile: false, po: [], checks: [] };
     s.checked = Object.fromEntries(checks(job).map(c => [c.k, true])); touch(job.wrid);
   }
 
@@ -589,7 +660,7 @@ Answer with JSON only:
       const miss = s.lines.filter(l => !c1.items.some(it => normCode(it.part) == normCode(l.pick.code) && it.qty >= l.qty));
       const refOk = clean(c1.ref) == clean(s.ref).slice(0, 15);
       s.loaded = Date.now(); touch(job.wrid);
-      job.msg = (miss.length ? 'Loaded, but these didn\'t show right in the cart: ' + miss.map(l => l.qty + ' x ' + l.pick.code).join(', ') + '. ' : 'All ' + s.lines.length + ' lines in the cart. ') + (refOk ? 'PO ref on. ' : 'PO ref didn\'t stick, put it on in the cart. ') + 'Check the cart and order it there, then hit Mark ordered.';
+      job.msg = (miss.length ? 'Loaded, but these didn\'t show right in the cart: ' + miss.map(l => l.qty + ' x ' + l.pick.code).join(', ') + '. ' : 'All ' + s.lines.length + ' lines in the cart. ') + (refOk ? 'PO ref on. ' : 'PO ref didn\'t stick, put it on in the cart. ') + 'Check the cart and order it there, then hit Mark placed.';
       if (res.some(x => !x.ok && x.why)) job.err = res.filter(x => !x.ok && x.why).map(x => x.l.pick.code + ': ' + x.why).join(', ');
       W.open(TZ + '/checkout/cart/', '_blank');
     } catch (e) { job.err = String(e.message || e); job.msg = ''; }
@@ -609,19 +680,12 @@ Answer with JSON only:
   // ---------- the list ----------
   let JOBS = [], scanMsg = '', scanning = false;
   const street = job => clean((job.loc || job.name || '').replace(/^\s*\d{6,}[-\w]*\s*-?\s*/, '').replace(/\b(QLD|NSW)\b.*$/i, '')) || job.name;
+  // every booked job is kept: the solar ones go on the Solar tab, the rest (and the stock order) on Other jobs
   async function scan() {
     if (scanning) return; scanning = true;
     scanMsg = 'Reading the calendar…'; drawAll();
     try {
-      const evs = await calEvents(S().days), by = {};
-      evs.forEach(e => {
-        const hd = (e.headers || []).map(h => h.headerText).filter(Boolean).join(' / ');
-        if (/cancel/i.test(hd + ' ' + e.title)) return;
-        const w = String(e.wrid); if (!w || w == 'undefined') return;
-        const j = by[w] = by[w] || { wrid: w, dates: new Set(), staff: new Set(), sched: [] };
-        const d = ymd(new Date(e.start)); j.dates.add(d); if (e.resourcename) j.staff.add(String(e.resourcename).split(' ')[0]);
-        if (e.note) j.sched.push(dShort(d) + ': ' + clean(e.note));
-      });
+      const evs = await calEvents(S().days), by = bookings(evs);
       const ids = Object.keys(by);
       scanMsg = 'Reading ' + ids.length + ' booked tasks…'; drawAll();
       const found = [];
@@ -630,17 +694,75 @@ Answer with JSON only:
         let d; try { d = await details(w); } catch (er) { fails++; return; } n++;
         if (n % 5 == 0) { scanMsg = 'Reading booked tasks, ' + n + ' of ' + ids.length + '…'; drawAll(); }
         const all = [d.name, d.desc, d.quoteDesc].join('\n');
-        if (!SOLAR.test(all)) return;
         const b = by[w], old = JOBS.find(j => j.wrid == w);
-        found.push(Object.assign(old || {}, d, { dates: [...b.dates].sort(), first: [...b.dates].sort()[0], staff: [...b.staff], sched: [...new Set(b.sched)], repl: REPL.test(all) }));
+        found.push(Object.assign(old || {}, d, { dates: [...b.dates].sort(), first: [...b.dates].sort()[0], staff: [...b.staff], sched: [...new Set(b.sched)], solar: SOLAR.test(all), repl: SOLAR.test(all) && REPL.test(all) }));
       });
       await loadApproved();
       JOBS = found.sort((a, b) => a.first.localeCompare(b.first) || a.wrid.localeCompare(b.wrid));
-      JOBS.forEach(fromApproved);
-      const nr = JOBS.filter(j => j.repl).length;
-      scanMsg = nr + ' solar replacement' + (nr == 1 ? '' : 's') + ' booked in the next ' + S().days + ' days' + (JOBS.length > nr ? ', plus ' + (JOBS.length - nr) + ' other solar job' + (JOBS.length - nr == 1 ? '' : 's') + ' (isos, reinstates)' : '') + '.' + (fails ? ' Couldn\'t read ' + fails + ' task' + (fails == 1 ? '' : 's') + ', hit Refresh.' : '');
+      JOBS.forEach(fromApproved); fromApproved(STOCK);
+      if (S().days >= 4) urgentFrom(by); else urgentCheck();
+      const sol = JOBS.filter(j => j.solar), nr = sol.filter(j => j.repl).length, no = JOBS.filter(j => !j.repl).length;
+      scanMsg = nr + ' solar replacement' + (nr == 1 ? '' : 's') + ' booked in the next ' + S().days + ' days' + (sol.length > nr ? ', plus ' + (sol.length - nr) + ' other solar job' + (sol.length - nr == 1 ? '' : 's') + ' (isos, reinstates)' : '') + '. ' + no + ' other job' + (no == 1 ? '' : 's') + '.' + (fails ? ' Couldn\'t read ' + fails + ' task' + (fails == 1 ? '' : 's') + ', hit Refresh.' : '');
     } catch (e) { scanMsg = 'Couldn\'t read the jobs: ' + (e.message || e); }
     scanning = false; drawAll();
+  }
+  // the calendar's events grouped by task: dates, staff and schedule notes (cancelled ones left out)
+  function bookings(evs) {
+    const by = {};
+    evs.forEach(e => {
+      const hd = (e.headers || []).map(h => h.headerText).filter(Boolean).join(' / ');
+      if (/cancel/i.test(hd + ' ' + e.title)) return;
+      const w = String(e.wrid); if (!w || w == 'undefined') return;
+      const j = by[w] = by[w] || { wrid: w, dates: new Set(), staff: new Set(), sched: [] };
+      const d = ymd(new Date(e.start)); j.dates.add(d); if (e.resourcename) j.staff.add(String(e.resourcename).split(' ')[0]);
+      if (e.note) j.sched.push(dShort(d) + ': ' + clean(e.note));
+    });
+    return by;
+  }
+  // the stock order: one at a time, no job behind it, lines you add (or the AI off your notes)
+  const STOCK = { wrid: 'stock', stock: true, jn: '', name: 'Stock order', loc: '', first: '', dates: [], staff: [], sched: [], notes: [], photos: [], pdfs: [], others: [], loaded: Date.now(), desc: '' };
+
+  // ---------- red flash: approved, not placed, booked today to the next working day ----------
+  // Weekends count when they fall before the next working day (a Saturday job seen on a Friday). No AI, no task reads.
+  let URG = {}, urgAt = 0, urgBusy = false;
+  function urgentEnd() { const d = new Date(); d.setHours(0, 0, 0, 0); do d.setDate(d.getDate() + 1); while (d.getDay() == 0 || d.getDay() == 6); return ymd(d); }
+  function urgentFrom(by) {
+    const today = ymd(new Date()), end = urgentEnd(), out = {};
+    Object.values(approved).forEach(a => {
+      if (!a.d || a.d.w == 'stock') return;
+      const b = by[a.d.w]; if (!b) return;
+      const ds = [...b.dates].filter(d => d >= today && d <= end).sort(); if (!ds.length) return;
+      if (ST[a.d.w] && ST[a.d.w].ordered) return;
+      out[a.d.w] = { date: ds[0], title: a.title || a.d.name, t: a.d.t || 'solar' };
+    });
+    const was = JSON.stringify(URG); URG = out; urgAt = Date.now(); paintBtn();
+    if (was != JSON.stringify(URG)) paintOpen();
+  }
+  // the panel's tab counts and the red cards, without wiping a box you're typing in
+  function paintOpen() {
+    if (!P) return;
+    P.querySelectorAll('.tab[data-t]').forEach(b => { const x = b.dataset.t, n = urgIn(x); b.innerHTML = (x == 'solar' ? '☀ Solar' : 'Other jobs') + (n ? '<span class="n">' + n + ' to place</span>' : ''); });
+    P.querySelectorAll('.card[data-w]').forEach(c => { if (!c.contains(document.activeElement)) draw(c.dataset.w); else c.classList.toggle('hot', !!URG[c.dataset.w]); });
+  }
+  async function urgentCheck() {
+    if (urgBusy || !tdToken()) return paintBtn();
+    urgBusy = true;
+    try {
+      const today = new Date(); today.setHours(0, 0, 0, 0);
+      const n = Math.round((new Date(urgentEnd() + 'T00:00:00') - today) / 864e5) + 1;
+      const [evs] = await Promise.all([calEvents(n), loadApproved()]);
+      urgentFrom(bookings(evs));
+    } catch (e) { try { console.log('[EC Tradezone orders] red flash check: ' + (e.message || e)); } catch (x) {} }
+    urgBusy = false;
+  }
+  const urgN = () => Object.keys(URG).length;
+  const whenTxt = d => d == ymd(new Date()) ? 'today' : dShort(d);
+  function paintBtn() {
+    const b = document.getElementById('wso-btn'); if (!b) return;
+    const n = urgN();
+    b.classList.toggle('hot', n > 0);
+    b.textContent = n ? '⚠ Tradezone orders · ' + n + ' to place' : '🛒 Tradezone orders';
+    b.title = n ? Object.values(URG).map(u => u.title + ' (' + whenTxt(u.date) + ')').join('\n') : '';
   }
   async function loadJob(job) {
     const [n, d, o] = await Promise.all([notes(job.code).catch(e => { job.nErr = e.message; return []; }), docs(job.code).catch(e => { job.dErr = e.message; return { photos: [], pdfs: [] }; }), others(job).catch(() => [])]);
@@ -720,7 +842,18 @@ Answer with JSON only:
 #wso-pk.mob .pw{width:100%;height:100%;border-radius:0;padding:12px}
 #wso-pk.mob .in{font-size:16px;padding:10px}#wso-pk.mob .btn{padding:10px 14px;font-size:14px}
 #wso-pk.mob .pr{flex-wrap:wrap}#wso-pk.mob .pr .t{flex:1 1 60%}#wso-pk.mob .pr .btn{flex:1 0 100%}#wso-pk.mob .sub{font-size:13.5px}
-#wso-lb.mob img{max-width:100%;max-height:68%}#wso-lb.mob button{padding:12px 14px;font-size:15px}`;
+#wso-lb.mob img{max-width:100%;max-height:68%}#wso-lb.mob button{padding:12px 14px;font-size:15px}
+#wso-btn.hot{background:#d11;animation:wsoHot 1s ease-in-out infinite}
+@keyframes wsoHot{0%,100%{background:#d11;box-shadow:0 0 0 0 #d119,0 3px 10px #0004}50%{background:#ff3b3b;box-shadow:0 0 0 10px #d110,0 3px 10px #0004}}
+#wso .tabs{display:flex;gap:6px;padding:8px 10px 0;background:${GREY}}
+#wso .tab{flex:1;background:#6d6661;color:#fff;border:0;border-radius:8px 8px 0 0;padding:8px 10px;font:700 14px -apple-system,Segoe UI,sans-serif;cursor:pointer}
+#wso .tab.on{background:#f6f4f2;color:${GREY}}
+#wso .tab .n{display:inline-block;background:#d11;color:#fff;border-radius:10px;padding:0 7px;margin-left:6px;font-size:12px;animation:wsoHot 1s ease-in-out infinite}
+#wso .card.hot{border-left-color:#d11;box-shadow:0 0 0 2px #d11}
+#wso .srch{display:flex;gap:8px;margin:0 0 10px}#wso .srch input{flex:1}
+#wso .card.stk{border-left-color:${GREY}}
+#wso.mob .tab{padding:12px 10px;font-size:15px}
+#wso.mob .ch{flex-wrap:wrap}#wso.mob .ch>div:nth-child(2){order:3;flex:1 0 100%}#wso.mob .ch>div:nth-child(2) .chip{margin:4px 4px 0 0}`;
   let P = null, open = {}, showSet = false;
 
   // ---------- phones (same as the supplier window) ----------
@@ -776,8 +909,12 @@ Answer with JSON only:
   function mount() {
     if (document.getElementById('wso-btn')) return;
     const st_ = document.createElement('style'); st_.textContent = CSS; document.head.appendChild(st_);
-    const b = document.createElement('button'); b.id = 'wso-btn'; b.textContent = '☀ Solar orders'; b.onclick = toggle; document.body.appendChild(b);
+    const b = document.createElement('button'); b.id = 'wso-btn'; b.textContent = '🛒 Tradezone orders'; b.onclick = toggle; document.body.appendChild(b);
     if (MOBILE) { b.classList.add('mob'); fitBtn(); }
+    paintBtn();
+    // red flash check now and every 10 min (light: the calendar feed and Todoist, no AI)
+    setTimeout(urgentCheck, 1500); setInterval(() => { if (!document.hidden) urgentCheck(); }, 10 * 60e3);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - urgAt > 5 * 60e3) urgentCheck(); });
   }
   function toggle() {
     if (P) { P.remove(); P = null; unlockPage(); const b = document.getElementById('wso-btn'); if (b) b.style.display = ''; return; }
@@ -786,23 +923,36 @@ Answer with JSON only:
     if (MOBILE) { lockPage(); phoneUp(P); const b = document.getElementById('wso-btn'); if (b) b.style.display = 'none'; }
     drawAll(); if (!JOBS.length) scan();
   }
+  let search = '';
+  const tab = () => S().tab == 'other' ? 'other' : 'solar';
+  const inTab = (j, t) => t == 'solar' ? j.solar && (S().others || j.repl || (approved[j.wrid] && approved[j.wrid].d && approved[j.wrid].d.t != 'other')) : (j.stock || !j.repl);
+  const shownIn = t => {
+    const s = S(), q = clean(search).toLowerCase();
+    return (t == 'other' ? [STOCK] : []).concat(JOBS).filter(j => inTab(j, t) && (s.done || !st(j.wrid).ordered) && (t != 'other' || !q || j.stock || [j.jn, j.name, j.loc, street(j)].join(' ').toLowerCase().includes(q)));
+  };
+  const urgIn = t => Object.values(URG).filter(u => (u.t == 'solar') == (t == 'solar')).length;
   function drawAll() {
     if (!P) return;
-    const s = S(), shown = JOBS.filter(j => (s.others || j.repl || approved[j.wrid]) && (s.done || !st(j.wrid).ordered));
-    const extra = Object.values(approved).filter(a => a.d && !JOBS.find(j => j.wrid == a.d.w));
-    P.innerHTML = `<div class="hd"><b>Solar orders</b><label>Next <input type="number" min="1" max="60" data-set="days" value="${s.days}"> days</label>
-<label><input type="checkbox" data-set="others" ${s.others ? 'checked' : ''}> other solar</label><label><input type="checkbox" data-set="done" ${s.done ? 'checked' : ''}> ordered</label>
+    const s = S(), t = tab(), shown = shownIn(t);
+    const extra = Object.values(approved).filter(a => a.d && a.d.w != 'stock' && ((a.d.t || 'solar') == 'solar') == (t == 'solar') && !JOBS.find(j => j.wrid == a.d.w));
+    const cnt = x => { const n = urgIn(x); return n ? '<span class="n">' + n + ' to place</span>' : ''; };
+    P.innerHTML = `<div class="hd"><b>Tradezone orders</b><label>Next <input type="number" min="1" max="60" data-set="days" value="${s.days}"> days</label>
+${t == 'solar' ? `<label><input type="checkbox" data-set="others" ${s.others ? 'checked' : ''}> other solar</label>` : ''}<label><input type="checkbox" data-set="done" ${s.done ? 'checked' : ''}> placed</label>
 <button class="btn" data-a="scan" ${scanning ? 'disabled' : ''}>Refresh</button><button class="btn grey" data-a="set">Settings</button><button class="btn grey" data-a="close">✕</button></div>
+<div class="tabs"><button class="tab ${t == 'solar' ? 'on' : ''}" data-a="tab" data-t="solar">☀ Solar${cnt('solar')}</button><button class="tab ${t == 'other' ? 'on' : ''}" data-a="tab" data-t="other">Other jobs${cnt('other')}</button></div>
 <div class="bd">${showSet ? setHtml() : ''}<div class="msg">${esc(scanMsg)}${apErr ? ' <span class="red">Todoist: ' + esc(apErr) + '</span>' : ''} <span class="sub">AI this month ${money(monthCost())} USD</span></div>
+${t == 'other' ? `<div class="srch"><input class="in" data-f="search" placeholder="Search a JN, street or task" value="${esc(search)}"></div>` : ''}
 ${extra.map(apCard).join('')}
-<div id="wso-list">${shown.map(j => `<div class="card ${cls(j)}" data-w="${j.wrid}">${cardHtml(j)}</div>`).join('') || (scanning ? '' : '<div class="msg">Nothing to show.</div>')}</div></div>`;
+<div id="wso-list">${listHtml(shown)}</div></div>`;
   }
-  const cls = j => st(j.wrid).ordered ? 'ord' : approved[j.wrid] ? 'ap' : j.repl ? '' : 'oth';
+  const listHtml = shown => shown.map(j => `<div class="card ${cls(j)}" data-w="${j.wrid}">${cardHtml(j)}</div>`).join('') || (scanning ? '' : '<div class="msg">Nothing to show.</div>');
+  const cls = j => (URG[j.wrid] ? 'hot ' : '') + (st(j.wrid).ordered ? 'ord' : approved[j.wrid] ? 'ap' : j.stock ? 'stk' : (j.repl || tab() == 'other') ? '' : 'oth');
   function draw(w) {
-    if (!P) return; const el = P.querySelector('.card[data-w="' + w + '"]'); const job = JOBS.find(j => j.wrid == w);
+    if (!P) return; const el = P.querySelector('.card[data-w="' + w + '"]'); const job = jobBy(w);
     if (!el || !job) return drawAll();
     const y = P.querySelector('.bd').scrollTop; el.className = 'card ' + cls(job); el.innerHTML = cardHtml(job); P.querySelector('.bd').scrollTop = y;
   }
+  const jobBy = w => w == 'stock' ? STOCK : JOBS.find(j => j.wrid == w);
   function setHtml() {
     const s = S();
     return `<div class="card set"><div class="cb" style="padding-top:10px">
@@ -820,38 +970,49 @@ Tradezone branch <select class="in" data-set="branch">${Object.keys(TZLOC).map(b
 <div class="pre" style="margin-top:6px">${esc(d.l.map(x => x.q + ' x ' + x.nm + ' [' + x.c + ']').join('\n'))}</div><div class="sub">Widen the days to load it from here.</div></div></div></div>`;
   }
   function cardHtml(j) {
-    const s = st(j.wrid), o = open[j.wrid], ap = approved[j.wrid];
+    const s = st(j.wrid), o = open[j.wrid], ap = approved[j.wrid], other = tab() == 'other' || j.stock;
     const chips = [];
-    if (s.ordered) chips.push('<span class="chip">Ordered</span>');
+    if (URG[j.wrid]) chips.push('<span class="chip r">Place it, booked ' + esc(whenTxt(URG[j.wrid].date)) + '</span>');
+    if (s.ordered) chips.push('<span class="chip">Placed</span>');
     else if (ap) chips.push('<span class="chip g">Approved</span>');
-    else if ((s.lines || []).length) chips.push('<span class="chip o">Order worked out</span>');
-    if (!j.repl) chips.push('<span class="chip">Not a replacement?</span>');
+    else if ((s.lines || []).length) chips.push('<span class="chip o">' + (other && s.mode != 'other' ? 'Solar order on it' : 'Order worked out') + '</span>');
+    if (!other && !j.repl) chips.push('<span class="chip">Not a replacement?</span>');
+    if (other && !j.stock && j.solar) chips.push('<span class="chip">Solar</span>');
     if (s.loaded && !s.ordered) chips.push('<span class="chip g">In cart</span>');
-    let h = `<div class="ch" data-a="tog"><div class="t"><div class="nm">${esc(dShort(j.first))} · JN ${esc(j.jn)} · ${esc(street(j))}</div>
+    let h = j.stock
+      ? `<div class="ch" data-a="tog"><div class="t"><div class="nm">Stock order</div><div class="sub">Van and shelf stock, no job. Starts fresh once it's placed.</div></div><div>${chips.join('')}</div><div>${o ? '▾' : '▸'}</div></div>`
+      : `<div class="ch" data-a="tog"><div class="t"><div class="nm">${esc(dShort(j.first))} · JN ${esc(j.jn)} · ${esc(street(j))}</div>
 <div class="sub">${esc(j.staff.join(', '))}${j.dates.length > 1 ? ' · also ' + j.dates.slice(1).map(dShort).join(', ') : ''} · ${esc(j.status)}</div></div><div>${chips.join('')}</div><div>${o ? '▾' : '▸'}</div></div>`;
     if (!o) return h;
     h += '<div class="cb">';
     if (j.busy || j.msg) h += `<div class="say">${esc(j.msg || 'Working…')}</div>`;
     if (j.err) h += `<div class="err">${esc(j.err)}${j.cartBusy ? ' <a href="' + TZ + '/checkout/cart/" target="_blank">Open the cart</a>' : ''}</div>`;
     if (!j.loaded) return h + (j.loading ? '<div class="say">Loading notes and photos…</div>' : '') + '</div>';
-    // PO and description
-    const pdf = poPdf(j);
-    h += `<h4>PO wording</h4><div class="pre">${esc(j.desc || '(no description)')}</div>`;
-    if (j.sched.length) h += `<div class="sub">Schedule notes: ${esc(j.sched.join(' · '))}</div>`;
-    h += `<div class="row">${pdf ? '<button class="btn ghost" data-a="pdf">Open PO PDF</button>' : '<span class="sub">No PO PDF on the task.</span>'}<button class="btn ghost" data-a="task">Open task</button></div>`;
-    if (s.ai && s.ai.po && s.ai.po.length) h += `<h4>PO pricing</h4><div class="pre">${esc(s.ai.po.map(x => x.text + (x.price ? '  ' + x.price : '')).join('\n'))}</div>`;
-    // notes
-    h += `<h4>Notes (${(j.notes || []).length})</h4>` + ((j.notes || []).length ? `<div class="pre" style="white-space:normal">${j.notes.map(n => `<div class="note"><b>${esc(n.when)} ${esc(n.who)}</b><br>${esc(n.text).replace(/\n/g, '<br>')}</div>`).join('')}</div>` : `<div class="sub">${esc(j.nErr || 'No notes.')}</div>`);
-    // photos
-    const lp = labelPhotos(j), lpId = Object.fromEntries(lp.map(x => [x.p.id, x.label]));
-    h += `<h4>Photos (${(j.photos || []).length})</h4>` + ((j.photos || []).length ? `<div class="ph">${j.photos.map((p, i) => `<div><img src="${esc(p.sm)}" data-a="ph" data-i="${i}" loading="lazy" class="${s.marks[p.id] ? 'mk' : lpId[p.id] ? 'ai' : ''}">${lpId[p.id] ? `<span>${esc(lpId[p.id])}</span>` : ''}</div>`).join('')}</div><div class="sub">Tap a photo to see it big and mark it as a label. Orange = marked by you, light orange = picked by the photo sort.</div>` : `<div class="sub">${esc(j.dErr || 'No photos.')}</div>`);
-    h += `<label class="ck"><input type="checkbox" data-f="multi" ${s.multi ? 'checked' : ''}> More than 1 panel type or inverter (mark every label photo, only your marked ones get read)</label>`;
-    h += `<h4>Your notes for the AI</h4><textarea rows="2" data-f="notes" placeholder="e.g. 2 x 3kW Fronius, replace with 1 x 5kW Sungrow. Front roof only.">${esc(s.notes)}</textarea>`;
-    h += `<div class="row"><button class="btn" data-a="go" ${j.busy ? 'disabled' : ''}>${s.lines && s.lines.length ? 'Re-run' : 'Work out order'}</button>${s.plan ? '<a href="#" data-a="force" class="sub">redo with the AI anyway</a>' : ''}</div>`;
+    if (!j.stock) {
+      // PO and description
+      const pdf = poPdf(j);
+      h += `<h4>${other ? 'Task description' : 'PO wording'}</h4><div class="pre">${esc(j.desc || '(no description)')}</div>`;
+      if (j.sched.length) h += `<div class="sub">Schedule notes: ${esc(j.sched.join(' · '))}</div>`;
+      h += `<div class="row">${pdf ? '<button class="btn ghost" data-a="pdf">Open PO PDF</button>' : '<span class="sub">No PO PDF on the task.</span>'}<button class="btn ghost" data-a="task">Open task</button></div>`;
+      if (!other && s.ai && s.ai.po && s.ai.po.length) h += `<h4>PO pricing</h4><div class="pre">${esc(s.ai.po.map(x => x.text + (x.price ? '  ' + x.price : '')).join('\n'))}</div>`;
+      // notes
+      h += `<h4>Notes (${(j.notes || []).length})</h4>` + ((j.notes || []).length ? `<div class="pre" style="white-space:normal">${j.notes.map(n => `<div class="note"><b>${esc(n.when)} ${esc(n.who)}</b><br>${esc(n.text).replace(/\n/g, '<br>')}</div>`).join('')}</div>` : `<div class="sub">${esc(j.nErr || 'No notes.')}</div>`);
+      // photos
+      const lp = other ? [] : labelPhotos(j), lpId = Object.fromEntries(lp.map(x => [x.p.id, x.label]));
+      h += `<h4>Photos (${(j.photos || []).length})</h4>` + ((j.photos || []).length ? `<div class="ph">${j.photos.map((p, i) => `<div><img src="${esc(p.sm)}" data-a="ph" data-i="${i}" loading="lazy" class="${!other && s.marks[p.id] ? 'mk' : lpId[p.id] ? 'ai' : ''}">${lpId[p.id] ? `<span>${esc(lpId[p.id])}</span>` : ''}</div>`).join('')}</div>` + (other ? '<div class="sub">Tap a photo to see it big.</div>' : '<div class="sub">Tap a photo to see it big and mark it as a label. Orange = marked by you, light orange = picked by the photo sort.</div>') : `<div class="sub">${esc(j.dErr || 'No photos.')}</div>`);
+    }
+    if (other) {
+      h += `<h4>Your notes for the AI</h4><textarea rows="2" data-f="notes" placeholder="${j.stock ? 'e.g. 4 rolls 2.5 TPS, 2 boxes of 20A RCBOs, 10 double GPOs' : 'e.g. 2 x outdoor IP56 isolators, 25m 6mm 2C+E, the oven circuit only'}">${esc(s.notes)}</textarea>`;
+      h += `<div class="row"><button class="btn" data-a="gogen" ${j.busy ? 'disabled' : ''}>${s.mode == 'other' && s.gplan ? 'Re-run the AI' : 'Work it out (AI)'}</button><button class="btn ghost" data-a="pickwin" data-i="new">+ Add a line (no AI)</button>${s.gplan ? '<a href="#" data-a="forcegen" class="sub">redo with the AI anyway</a>' : ''}</div>`;
+    } else {
+      h += `<label class="ck"><input type="checkbox" data-f="multi" ${s.multi ? 'checked' : ''}> More than 1 panel type or inverter (mark every label photo, only your marked ones get read)</label>`;
+      h += `<h4>Your notes for the AI</h4><textarea rows="2" data-f="notes" placeholder="e.g. 2 x 3kW Fronius, replace with 1 x 5kW Sungrow. Front roof only.">${esc(s.notes)}</textarea>`;
+      h += `<div class="row"><button class="btn" data-a="go" ${j.busy ? 'disabled' : ''}>${s.lines && s.lines.length ? 'Re-run' : 'Work out order'}</button>${s.plan ? '<a href="#" data-a="force" class="sub">redo with the AI anyway</a>' : ''}</div>`;
+    }
     if (!(s.lines || []).length) return h + '</div>';
     // the order
     const a = s.ai || {};
-    if ((a.existing || []).length) h += `<h4>On site now</h4><div class="sub">${esc(a.existing.join(' · '))}${a.phase ? ' · ' + esc(a.phase) + ' phase' : ''}</div>`;
+    if (!other && (a.existing || []).length) h += `<h4>On site now</h4><div class="sub">${esc(a.existing.join(' · '))}${a.phase ? ' · ' + esc(a.phase) + ' phase' : ''}</div>`;
     h += `<h4>Order (Tradezone ${esc(S().branch)})</h4>`;
     s.lines.forEach((l, i) => {
       const x = l.pick;
@@ -860,17 +1021,17 @@ Tradezone branch <select class="in" data-set="branch">${Object.keys(TZLOC).map(b
       h += `<div class="sub">${esc(l.need)}${l.source ? ' · from ' + esc(l.source) : ''}${l.inferred ? ' · <span class="inf">inferred</span>' : ''}</div>`;
       h += `<button class="btn ghost sm" data-a="pickwin" data-i="${i}">Change${(l.cand || []).length > 1 ? ' (' + l.cand.length + ' options)' : ''}</button></div><button class="x" data-a="del" data-i="${i}" title="Remove">×</button></div>`;
     });
-    h += `<div class="row"><button class="btn ghost sm" data-a="pickwin" data-i="new">+ Add a line</button></div>`;
+    if (!other) h += `<div class="row"><button class="btn ghost sm" data-a="pickwin" data-i="new">+ Add a line</button></div>`;
     h += `<div class="row"><b>Total ${money(total(s))} ex GST</b></div>`;
     // checklist
     const ck = checks(j), done = s.checked || {};
     h += `<h4>Checklist</h4>` + (ck.length ? ck.map(c => `<label class="ck"><input type="checkbox" data-ck="${esc(c.k)}" ${done[c.k] ? 'checked' : ''}><span class="${c.red ? 'red' : ''}">${esc(c.t)}</span></label>`).join('') : '<div class="sub">Nothing flagged.</div>');
     // ref and buttons
     const b = blockers(j);
-    h += `<h4>PO ref for Tradezone (max 15)</h4><input class="in" maxlength="15" data-f="ref" value="${esc(s.ref || '')}" placeholder="e.g. 4462">`;
+    h += `<h4>PO ref for Tradezone (max 15)</h4><input class="in" maxlength="15" data-f="ref" value="${esc(s.ref || '')}" placeholder="${j.stock ? 'e.g. STOCK' : 'e.g. 4462'}">`;
     h += `<div class="row"><button class="btn grey" data-a="ap" ${j.busy ? 'disabled' : ''}>${approved[j.wrid] ? 'Update approved' : 'Approve'}</button>
 <button class="btn" data-a="cart" ${j.busy || b.length ? 'disabled' : ''}>Load to Tradezone</button>
-<button class="btn ghost" data-a="ord" ${j.busy ? 'disabled' : ''}>${s.ordered ? 'Ordered ✓' : 'Mark ordered'}</button></div>`;
+<button class="btn ghost" data-a="ord" ${j.busy ? 'disabled' : ''}>${s.ordered ? 'Placed ✓' : 'Mark placed'}</button></div>`;
     if (b.length) h += `<div class="sub" style="margin-top:4px">Before the cart: ${esc(b.join(', '))}.</div>`;
     return h + '</div>';
   }
@@ -897,8 +1058,10 @@ Tradezone branch <select class="in" data-set="branch">${Object.keys(TZLOC).map(b
     const go = async () => { if (!clean(k.q)) return; k.busy = true; k.err = ''; paint(); try { k.res = (await searchTz(clean(k.q))).slice(0, 24); if (l && l.pick && !k.res.find(c => c.id == l.pick.id)) k.res.unshift(l.pick); } catch (e) { k.err = e.message; } k.busy = false; paint(); stock(); };
     pk.innerHTML = `<div class="pw"><div class="ph2"><b>${l ? 'Pick for: ' + esc(l.need) + ' (' + l.qty + ')' : 'Add a line'}</b><button class="btn grey" data-x="1">✕</button></div>
 <div class="row" style="margin:0 0 8px"><input class="in" style="flex:1" placeholder="Search Tradezone" value="${esc(k.q)}"><button class="btn" data-s="1">Search</button></div>
+${l ? '' : '<div class="row" style="margin:0 0 8px"><span class="sub">Qty</span><input class="in pq" type="number" min="1" value="1" style="width:80px"></div>'}
 <div class="sub ps"></div><div class="pl"></div></div>`;
     const inp = pk.querySelector('input');
+    const pq = pk.querySelector('.pq'); if (pq) pq.oninput = () => { k.qty = Math.max(1, +pq.value || 1); paint(); };
     inp.onkeydown = e => { if (e.key == 'Enter') { k.q = inp.value; go(); } if (e.key == 'Escape') close(); };
     pk.onclick = async e => {
       const t = e.target;
@@ -907,8 +1070,12 @@ Tradezone branch <select class="in" data-set="branch">${Object.keys(TZLOC).map(b
       if (t.dataset.use != null) {
         const x = k.res[+t.dataset.use]; if (!x) return;
         if (x.bq == null) await tzStock(x).catch(() => {});
-        if (!l) s.lines.push({ kind: 'extra', qty: 1, need: x.name, source: 'added by you', pick: slimIt(x), cand: [slimIt(x)] });
-        else { l.pick = slimIt(x); l.how = 'picked'; l.cand = [slimIt(x)].concat((l.cand || []).filter(c => c.id != x.id)).slice(0, 12); if (l.kind == 'panel' || l.kind == 'inverter') remember(l.need, x); }
+        if (!l) {
+          // a line straight off the picker, no AI. On Other jobs a first line makes it an Other order
+          if (!(s.lines || []).length && (tab() == 'other' || job.stock)) { s.mode = 'other'; s.ai = null; s.checked = {}; }
+          s.lines = s.lines || []; s.lines.push({ kind: 'extra', qty: Math.max(1, Math.round(+pk.querySelector('.pq').value || 1)), need: x.name, source: 'added by you', pick: slimIt(x), cand: [slimIt(x)] });
+        }
+        else { l.pick = slimIt(x); l.how = 'picked'; l.cand = [slimIt(x)].concat((l.cand || []).filter(c => c.id != x.id)).slice(0, 12); if (l.kind == 'panel' || l.kind == 'inverter' || l.kind == 'item') remember(l.need, x); }
         touch(job.wrid); return close();
       }
     };
@@ -917,7 +1084,7 @@ Tradezone branch <select class="in" data-set="branch">${Object.keys(TZLOC).map(b
   }
 
   function lightbox(job, i) {
-    const s = st(job.wrid), ph = job.photos;
+    const s = st(job.wrid), ph = job.photos, marks = tab() == 'solar';
     const lb = document.createElement('div'); lb.id = 'wso-lb'; document.body.appendChild(lb); phoneUp(lb);
     // swipe left and right for the next and last photo
     let sx = null;
@@ -926,7 +1093,7 @@ Tradezone branch <select class="in" data-set="branch">${Object.keys(TZLOC).map(b
     const show = () => {
       const p = ph[i], m = s.marks[p.id] || '';
       lb.innerHTML = `<img src="${esc(p.lg)}"><div style="color:#fff;font-size:13px">${i + 1} of ${ph.length} · ${esc(p.by)} ${esc(p.taken)}${p.caption ? ' · ' + esc(p.caption) : ''}</div>
-<div class="row"><button data-m="inverter" class="${m == 'inverter' ? 'on' : ''}">Inverter label</button><button data-m="panel" class="${m == 'panel' ? 'on' : ''}">Panel label</button><button data-m="">Not a label</button></div>
+${marks ? `<div class="row"><button data-m="inverter" class="${m == 'inverter' ? 'on' : ''}">Inverter label</button><button data-m="panel" class="${m == 'panel' ? 'on' : ''}">Panel label</button><button data-m="">Not a label</button></div>` : ''}
 <div class="row"><button data-n="-1">◀ Prev</button><button data-o="1">Full size</button><button data-n="1">Next ▶</button><button data-c="1">Close</button></div>`;
     };
     lb.onclick = e => {
@@ -934,13 +1101,13 @@ Tradezone branch <select class="in" data-set="branch">${Object.keys(TZLOC).map(b
       if (t === lb || t.dataset.c) { lb.remove(); return draw(job.wrid); }
       if (t.dataset.n) { i = (i + +t.dataset.n + ph.length) % ph.length; return show(); }
       if (t.dataset.o) return W.open(ph[i].orig, '_blank');
-      if (t.dataset.m != null) { if (t.dataset.m) s.marks[ph[i].id] = t.dataset.m; else delete s.marks[ph[i].id]; touch(job.wrid); show(); }
+      if (t.dataset.m != null && marks) { if (t.dataset.m) s.marks[ph[i].id] = t.dataset.m; else delete s.marks[ph[i].id]; touch(job.wrid); show(); }
     };
     document.addEventListener('keydown', function k(e) { if (!document.getElementById('wso-lb')) return document.removeEventListener('keydown', k); if (e.key == 'Escape') { lb.remove(); draw(job.wrid); } if (e.key == 'ArrowRight') { i = (i + 1) % ph.length; show(); } if (e.key == 'ArrowLeft') { i = (i - 1 + ph.length) % ph.length; show(); } });
     show();
   }
 
-  const jobOf = el => { const c = el.closest('.card[data-w]'); return c && JOBS.find(j => j.wrid == c.dataset.w); };
+  const jobOf = el => { const c = el.closest('.card[data-w]'); return c && jobBy(c.dataset.w); };
   async function onClick(e) {
     const t = e.target.closest('[data-a]'); if (!t) return;
     const a = t.dataset.a, job = jobOf(t);
@@ -948,6 +1115,7 @@ Tradezone branch <select class="in" data-set="branch">${Object.keys(TZLOC).map(b
     if (a == 'close') return toggle();
     if (a == 'scan') return scan();
     if (a == 'set') { showSet = !showSet; return drawAll(); }
+    if (a == 'tab') { setS({ tab: t.dataset.t }); return drawAll(); }
     if (!job) return;
     const s = st(job.wrid);
     if (a == 'tog') {
@@ -961,6 +1129,8 @@ Tradezone branch <select class="in" data-set="branch">${Object.keys(TZLOC).map(b
     if (a == 'ph') return lightbox(job, +t.dataset.i);
     if (a == 'go') return workOut(job, e.shiftKey);
     if (a == 'force') return workOut(job, true);
+    if (a == 'gogen') return workOutOther(job, e.shiftKey);
+    if (a == 'forcegen') return workOutOther(job, true);
     if (a == 'del') { s.lines.splice(+t.dataset.i, 1); touch(job.wrid); return draw(job.wrid); }
     if (a == 'pickwin') return picker(job, t.dataset.i == 'new' ? 'new' : +t.dataset.i);
     if (a == 'ap') return approve(job);
@@ -969,6 +1139,7 @@ Tradezone branch <select class="in" data-set="branch">${Object.keys(TZLOC).map(b
   }
   function onInput(e) {
     const t = e.target, job = jobOf(t);
+    if (t.dataset.f == 'search') { search = t.value; const el = P.querySelector('#wso-list'); if (el) el.innerHTML = listHtml(shownIn(tab())); return; }
     if (job && (t.dataset.f == 'notes' || t.dataset.f == 'ref')) { st(job.wrid)[t.dataset.f] = t.value; touch(job.wrid); }
   }
   function onChange(e) {
@@ -978,13 +1149,17 @@ Tradezone branch <select class="in" data-set="branch">${Object.keys(TZLOC).map(b
     if (!job) return;
     const s = st(job.wrid);
     if (t.dataset.f == 'multi') { s.multi = t.checked; touch(job.wrid); return draw(job.wrid); }
-    if (t.dataset.f == 'ref' || t.dataset.f == 'notes') { s[t.dataset.f] = t.value; touch(job.wrid); return draw(job.wrid); }
+    if (t.dataset.f == 'search') return;
+    // a redraw straight away on leaving the box swallowed the click on Work out or Load (the button got swapped under
+    // the finger), so notes don't redraw at all and the PO ref redraws a beat later, after the click's landed (9/12)
+    if (t.dataset.f == 'notes') { s.notes = t.value; touch(job.wrid); return; }
+    if (t.dataset.f == 'ref') { s.ref = t.value; touch(job.wrid); return setTimeout(() => { if (!job.busy) draw(job.wrid); }, 300); }
     if (t.dataset.q != null) { s.lines[+t.dataset.q].qty = Math.max(1, Math.round(+t.value || 1)); touch(job.wrid); return draw(job.wrid); }
     if (t.dataset.ck != null) { s.checked = s.checked || {}; s.checked[t.dataset.ck] = t.checked; touch(job.wrid); return draw(job.wrid); }
   }
 
   // test hook for Claude: read only bits, nothing here runs by itself
-  W.ecSolar = { scan, jobs: () => JOBS, st, workOut, fromApproved, loadApproved, approved: () => approved, details, notes, docs, others, searchTz, tzStock, byCode, cartRead, checks, blockers, labelPhotos, toggle };
+  W.ecSolar = { scan, jobs: () => JOBS, st, workOut, workOutOther, urgentCheck, urgent: () => URG, urgentEnd, stock: STOCK, fromApproved, loadApproved, approved: () => approved, details, notes, docs, others, searchTz, tzStock, byCode, cartRead, checks, blockers, labelPhotos, toggle };
 
   if (document.readyState == 'complete') mount(); else addEventListener('load', mount);
 })();
