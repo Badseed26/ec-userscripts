@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Tradies Web quick fill (Ambrose)
 // @namespace    ec
-// @version      1.11
-// @description  One-click site sign-in (PSEA NA first 4, Yes rest, confirm, Done, your saved signature, Sign In) and electrical report defaults (Met With Insured, Electrician, licence 76530). Never touches report Save or Submit. On the TV, Ethan starts the sign-in from the phone remote page.
+// @version      1.12
+// @description  One-click site sign-in (activity: Electrical Labour, else the closest match or your pick from the list; PSEA NA first 4, Yes rest, confirm, Done, your saved signature, Sign In) and electrical report defaults (Met With Insured, Electrician, licence 76530). Never touches report Save or Submit. On the TV, Ethan starts the sign-in from the phone remote page.
 // @match        https://tradies.ambrosebuilding.com.au/*
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -21,7 +21,7 @@
   // Live updates (23/10): Tampermonkey only checks for a new version every few hours. This checks the repo's latest commit every
   // 2 min (free when nothing's changed) and keeps the newest code here, so a push runs on the next page load. If the new code needs
   // a permission this install hasn't got, or this browser won't run it, the built in copy below runs like before.
-  const __ecName = "tradies-quick-fill", __ecVer = "1.11", __ecHave = new Set(["// @connect api.github.com", "// @connect raw.githubusercontent.com", "// @grant GM_deleteValue", "// @grant GM_getValue", "// @grant GM_listValues", "// @grant GM_setValue", "// @grant GM_xmlhttpRequest", "// @match https://tradies.ambrosebuilding.com.au/*", "// @run-at document-idle"]);
+  const __ecName = "tradies-quick-fill", __ecVer = "1.12", __ecHave = new Set(["// @connect api.github.com", "// @connect raw.githubusercontent.com", "// @grant GM_deleteValue", "// @grant GM_getValue", "// @grant GM_listValues", "// @grant GM_setValue", "// @grant GM_xmlhttpRequest", "// @match https://tradies.ambrosebuilding.com.au/*", "// @run-at document-idle"]);
   const __ecInfo0 = typeof GM_info != 'undefined' ? GM_info : null;
   const __ecSay = m => { try { console.log('[live update] ' + __ecName + ': ' + m); } catch (e) {} };
   const __ecCmp = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; } return 0; };
@@ -72,7 +72,7 @@
   }
   if (window.top === window.self) { __ecCheck(); setInterval(__ecCheck, 2 * 60e3 + 5000); }
   if (__ecLive()) return;
-  // ---------- the built in copy (src/tradies-quick-fill.js at 1.11) ----------
+  // ---------- the built in copy (src/tradies-quick-fill.js at 1.12) ----------
 
 // ---------- one off (18/11/2026): moves this device's saved data over from the old names. Take this block out once every device has run it ----------
 try {
@@ -221,7 +221,91 @@ try {
   // ---------- Sign in to site: PSEA, confirm, Done, signature, Sign In ----------
   async function waitFor(fn, ms) { for (let t = 0; t < ms; t += 150) { const v = fn(); if (v) return v; await sleep(150); } return null; }
 
-  async function signIn() {
+  // ---------- Activity ----------
+  // Electrical Labour if it's on the list. If it isn't (some jobs have a different list), the one option that
+  // reads like electrical work, then whatever you picked last time if it's there. Still nothing clear: the list
+  // comes up on screen, you tap one and it carries on. On the TV there's nothing to tap, so it stops and says
+  // what's on the list, and the phone remote (or Claude) can start it again with the activity to use.
+  const loadAct = () => GM_getValue('ecTqfActivity', '');
+  async function activityOptions(x) {
+    (x.sel.querySelector('.mat-mdc-select-trigger, .mat-select-trigger') || x.sel).click();
+    let opts = [];
+    for (let i = 0; i < 20 && !opts.length; i++) {
+      await sleep(100);
+      opts = [...document.querySelectorAll('mat-option, .mat-mdc-option')].map(o => clean(o.textContent)).filter(Boolean);
+    }
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    const bd = document.querySelector('.cdk-overlay-backdrop'); bd && bd.click();
+    await sleep(250);
+    return opts;
+  }
+  function bestActivity(opts, asked) {
+    const lc = v => v.toLowerCase();
+    if (asked) { const a = opts.find(v => lc(v) === lc(asked)); return a ? { pick: a, why: 'asked' } : { pick: null, why: 'asked for "' + asked + '" but it isn\'t on the list' }; }
+    const exact = opts.find(v => lc(v) === 'electrical labour');
+    if (exact) return { pick: exact, why: 'exact' };
+    const el = opts.filter(v => /electric/i.test(v));
+    if (el.length === 1) return { pick: el[0], why: 'closest' };
+    const elLab = el.filter(v => /labour|trade|general/i.test(v));
+    if (elLab.length === 1) return { pick: elLab[0], why: 'closest' };
+    const last = loadAct();
+    if (last && opts.includes(last)) return { pick: last, why: 'last' };
+    return { pick: null, why: 'no clear match' };
+  }
+  // the list as buttons, best guesses first. Resolves with your pick, or null on Cancel or after 2 minutes.
+  function askActivity(opts) {
+    return new Promise(res => {
+      document.getElementById('ec-qf-pick')?.remove();
+      const box = document.createElement('div');
+      box.id = 'ec-qf-pick';
+      box.style.cssText = 'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:2147483647;background:#2b2b2b;color:#fff;border:2px solid ' + ORANGE + ';border-radius:8px;padding:14px;width:min(380px,calc(100vw - 32px));max-height:80vh;overflow:auto;font:14px/1.4 sans-serif;box-shadow:0 4px 18px rgba(0,0,0,.5)';
+      const h = document.createElement('div');
+      h.textContent = 'No Electrical Labour on this job. Pick the activity to sign in with:';
+      h.style.cssText = 'font-weight:600;margin-bottom:10px';
+      box.append(h);
+      let done = false;
+      const finish = v => { if (done) return; done = true; clearTimeout(timer); box.remove(); res(v); };
+      const rank = v => (/electric/i.test(v) ? 0 : /labour|trade|general/i.test(v) ? 1 : 2);
+      [...opts].sort((a, b) => rank(a) - rank(b)).forEach(v => {
+        const b = document.createElement('button');
+        b.textContent = v;
+        b.style.cssText = 'display:block;width:100%;text-align:left;margin:0 0 6px;padding:' + (PHONE ? '12px' : '8px 10px') + ';border:0;border-radius:5px;background:' + (rank(v) === 0 ? ORANGE : '#4a4440') + ';color:#fff;font:14px sans-serif;cursor:pointer';
+        b.addEventListener('click', () => finish(v));
+        box.append(b);
+      });
+      const c = document.createElement('button');
+      c.textContent = 'Cancel';
+      c.style.cssText = 'margin-top:4px;padding:8px 12px;border:1px solid #888;border-radius:5px;background:none;color:#ddd;font:14px sans-serif;cursor:pointer';
+      c.addEventListener('click', () => finish(null));
+      box.append(c);
+      const timer = setTimeout(() => finish(null), 120000);
+      document.documentElement.append(box);
+    });
+  }
+  // sets the activity. Gives true, or a message for the toast.
+  async function setActivity(act, asked) {
+    const cur = valueOf(act);
+    if (!asked && /^electrical labour$/i.test(cur)) return true;
+    const opts = await activityOptions(act);
+    if (!opts.length) return 'the activity list didn\'t open';
+    let { pick, why } = bestActivity(opts, asked);
+    if (!pick) {
+      if (TV || asked) return 'no Electrical Labour (' + why + '). On the list: ' + opts.join(', ');
+      pick = await askActivity(opts);
+      if (!pick) return 'no activity picked';
+      why = 'picked';
+    }
+    if (asked && cur.toLowerCase() === pick.toLowerCase()) return true;
+    const r = await setSelect(act, pick);
+    if (r !== true) return 'couldn\'t set it to ' + pick + ' (' + r + ')';
+    if (why === 'picked') GM_setValue('ecTqfActivity', pick);
+    if (why !== 'exact') actNote = 'Activity: ' + pick + (why === 'closest' ? ' (closest to Electrical Labour)' : why === 'last' ? ' (your pick last time)' : '');
+    return true;
+  }
+  let actNote = '';
+
+  async function signIn(activity) {
+    actNote = '';
     const strokes = loadSig();
     if (!strokes) return toast('No saved signature yet. Sign the box yourself once, hit Save my signature, then try again.', true);
 
@@ -238,10 +322,11 @@ try {
     if (groups.length >= 5) {
       // trade first, in case the questions change with it
       const act = find(/activity/i);
-      if (act && act.sel && !/^electrical labour$/i.test(valueOf(act))) {
-        const r = await setSelect(act, 'Electrical Labour');
-        if (r !== true) return toast('Couldn\'t set the activity to Electrical Labour (' + r + '). Pick it by hand, then hit Sign in to site again.', true);
-        await sleep(800);
+      if (act && act.sel && (activity || !/^electrical labour$/i.test(valueOf(act)))) {
+        const before = valueOf(act);
+        const r = await setActivity(act, activity);
+        if (r !== true) return toast('Activity not set: ' + r + '. Pick it by hand, then hit Sign in to site again.', true);
+        if (valueOf(act) !== before) await sleep(800);
         await waitFor(() => pseaGroups().length >= 5, 5000);
       }
       psea = await fillPsea();
@@ -273,7 +358,7 @@ try {
     if (!go || go.disabled) return toast('Signed the box but Sign In isn\'t ready. Check it and hit Sign In by hand.', true);
     go.click();
     const res = await waitFor(() => !/currently not signed in|sign in again/i.test(document.body.innerText) ? 'in' : null, 10000);
-    toast(res ? 'Signed in to site' + (psea ? ' (PSEA: NA x' + psea.na + ', Yes x' + psea.yes + ')' : '') + '.' : 'Hit Sign In but the page still says not signed in. Have a look.', !res);
+    toast((res ? 'Signed in to site' + (psea ? ' (PSEA: NA x' + psea.na + ', Yes x' + psea.yes + ')' : '') + '.' : 'Hit Sign In but the page still says not signed in. Have a look.') + (actNote ? '\n' + actNote : ''), !res);
   }
 
   // ---------- Electrical report ----------
@@ -407,7 +492,8 @@ try {
   // which calls this. Nothing else on the TV starts it.
   if (TV) {
     window.__ecTqf = {
-      signIn: async () => { window.__ecTqfLast = ''; try { await signIn(); } catch (e) { toast('Stopped: ' + e.message, true); } return window.__ecTqfLast || 'done'; },
+      // activity (optional): the exact name off the list, for a job with no Electrical Labour
+      signIn: async activity => { window.__ecTqfLast = ''; try { await signIn(typeof activity == 'string' ? activity.trim() : ''); } catch (e) { toast('Stopped: ' + e.message, true); } return window.__ecTqfLast || 'done'; },
       hasSig: () => !!loadSig()
     };
     return;
