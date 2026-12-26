@@ -1,0 +1,59 @@
++ sw_vers
+ProductName:		macOS
+ProductVersion:		26.7.3
+BuildVersion:		25G342
++ python3 shortcuts/ec_photo_shrink.py /Users/runner/work/_temp/s/in.shortcut
+wrote /Users/runner/work/_temp/s/in.shortcut
++ plutil -lint /Users/runner/work/_temp/s/in.shortcut
+/Users/runner/work/_temp/s/in.shortcut: OK
++ for n in 1 2 3
++ p=1162
++ shortcuts sign --mode anyone --input /Users/runner/work/_temp/s/in.shortcut --output /Users/runner/work/_temp/s/out.shortcut
+++ seq 90
++ for i in '$(seq 90)'
++ kill -0 1162
++ sleep 1
+Error: In order to do this, you must be signed into iCloud.
++ for i in '$(seq 90)'
++ kill -0 1162
++ break
++ kill 1162
++ wait 1162
++ echo 'try 1 exit 1'
+try 1 exit 1
++ '[' -s /Users/runner/work/_temp/s/out.shortcut ']'
++ for n in 1 2 3
++ p=1167
++ shortcuts sign --mode anyone --input /Users/runner/work/_temp/s/in.shortcut --output /Users/runner/work/_temp/s/out.shortcut
+++ seq 90
++ for i in '$(seq 90)'
++ kill -0 1167
++ sleep 1
+Error: In order to do this, you must be signed into iCloud.
++ for i in '$(seq 90)'
++ kill -0 1167
++ break
++ kill 1167
++ wait 1167
++ echo 'try 2 exit 1'
+try 2 exit 1
++ '[' -s /Users/runner/work/_temp/s/out.shortcut ']'
++ for n in 1 2 3
++ p=1172
++ shortcuts sign --mode anyone --input /Users/runner/work/_temp/s/in.shortcut --output /Users/runner/work/_temp/s/out.shortcut
+++ seq 90
++ for i in '$(seq 90)'
++ kill -0 1172
++ sleep 1
+Error: In order to do this, you must be signed into iCloud.
++ for i in '$(seq 90)'
++ kill -0 1172
++ break
++ kill 1172
++ wait 1172
++ echo 'try 3 exit 1'
+try 3 exit 1
++ '[' -s /Users/runner/work/_temp/s/out.shortcut ']'
++ ls -l /Users/runner/work/_temp/s
+total 8
+-rw-r--r--  1 runner  staff  2513 Dec 26 05:35 in.shortcut
