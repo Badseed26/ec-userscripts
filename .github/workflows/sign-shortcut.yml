@@ -1,0 +1,40 @@
+# Signs the iPhone Shortcut on a GitHub Mac and commits the result back to this branch.
+name: Sign shortcut
+on:
+  push:
+    branches: [photo-shrink]
+    paths: ["shortcuts/*.py", ".github/workflows/sign-shortcut.yml"]
+permissions:
+  contents: write
+jobs:
+  sign:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and sign
+        run: |
+          set -x
+          mkdir -p "$RUNNER_TEMP/s"
+          {
+            sw_vers
+            python3 shortcuts/ec_photo_shrink.py "$RUNNER_TEMP/s/in.shortcut"
+            plutil -lint "$RUNNER_TEMP/s/in.shortcut"
+            for n in 1 2 3; do
+              shortcuts sign --mode anyone --input "$RUNNER_TEMP/s/in.shortcut" --output "$RUNNER_TEMP/s/out.shortcut" &
+              p=$!
+              for i in $(seq 90); do kill -0 $p 2>/dev/null || break; sleep 1; done
+              kill $p 2>/dev/null && echo "try $n timed out"
+              wait $p; echo "try $n exit $?"
+              [ -s "$RUNNER_TEMP/s/out.shortcut" ] && break
+            done
+            ls -l "$RUNNER_TEMP/s"
+          } > shortcuts/sign.log 2>&1 || true
+          [ -s "$RUNNER_TEMP/s/out.shortcut" ] && cp "$RUNNER_TEMP/s/out.shortcut" "shortcuts/EC Photo Shrink.shortcut"
+          cat shortcuts/sign.log
+      - name: Commit the result
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add shortcuts
+          git commit -m "EC Photo Shrink: signing result" && git push
