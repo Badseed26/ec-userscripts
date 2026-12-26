@@ -1,0 +1,27 @@
+name: Photo date test
+on:
+  push:
+    branches: [photo-shrink]
+    paths: ["shortcuts/test/*", ".github/workflows/photo-test.yml"]
+permissions:
+  contents: write
+jobs:
+  t:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          T="$RUNNER_TEMP/t"; mkdir -p "$T"
+          {
+            sw_vers
+            P=$(ls /System/Library/CoreServices/DefaultDesktop.heic /System/Library/Desktop\ Pictures/*.heic 2>/dev/null | head -1); echo "src $P"
+            sips -s format jpeg -s formatOptions 70 -Z 1200 "$P" --out "$T/base.jpg"
+            mkdir "$T/o"; python3 shortcuts/test/make.py "$T/base.jpg" "$T/o"
+            swift shortcuts/test/read.swift "$T"/o/*.jpg
+            mdimport -t -d2 "$T/o/b_degmin.jpg" 2>&1 | grep -iE "Latitude|Longitude|ContentCreation|Exif" | head
+          } > shortcuts/test/result.log 2>&1 || true
+      - run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add shortcuts/test/result.log && git commit -m "Photo date test: result" && git push
