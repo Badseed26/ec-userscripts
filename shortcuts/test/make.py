@@ -2,7 +2,11 @@
 # Made up picture and made up places.
 import base64, re, struct, sys
 base = open(sys.argv[1], "rb").read(); out = sys.argv[2]
-CUT = 380
+CUT = 320
+if b"Exif\x00\x00" not in base[:200]:
+    # a bare photo info block (orientation only), like a marked up photo comes out with
+    ex = b"Exif\x00\x00MM\x00*\x00\x00\x00\x08" + struct.pack(">HHHIHHI", 1, 0x0112, 3, 1, 1, 0, 0)
+    base = b"\xff\xd8\xff\xe1" + struct.pack(">H", len(ex) + 2) + ex + base[2:]
 OPEN = ('x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
         '<rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:DateTimeOriginal="{d}" '
         'exif:GPSLatitude="{la}" exif:GPSLongitude="{lo}" x:pad="' + "x" * 100)
