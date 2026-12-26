@@ -5,21 +5,46 @@ src /System/Library/CoreServices/DefaultDesktop.heic
 IOServiceMatchingfailed for: AppleM2ScalerParavirtDriver
 /System/Library/Wallpapers/.default/DefaultAerial.heic
   /Users/runner/work/_temp/t/base.jpg
-Traceback (most recent call last):
-  File "/Users/runner/work/ec-userscripts/ec-userscripts/shortcuts/test/make.py", line 27, in <module>
-    open(f"{out}/{k}.jpg", "wb").write(base if c is None else run(*c))
-                                                              ~~~^^^^
-  File "/Users/runner/work/ec-userscripts/ec-userscripts/shortcuts/test/make.py", line 18, in run
-    assert pre <= CUT <= len(text), (pre, len(text))
-           ^^^^^^^^^^^^^^^^^^^^^^^
-AssertionError: (270, 370)
+FRONT 4QF7aHR0cDovL25zLmFkb2JlLmNvbS94YXAvMS4wLwA8
+TAIL ICD/
+base segments ['0xe0', '0xe1', '0xed', '0xc0', '0xc4', '0xc4', '0xc4', '0xc4', '0xdb', '0xdb', '0xdd']
 0_base.jpg decodes: true | exif date: -  | gps: - | iptc: -
-/Users/runner/work/_temp/t/o/1_short.jpg UNREADABLE
+1_short.jpg decodes: true | exif date: 2026:12:21 16:24:00  | gps: {
+    Latitude = "-27.47";
+    LatitudeRef = S;
+    Longitude = "153.02";
+    LongitudeRef = E;
+} | iptc: -
+2_long.jpg decodes: true | exif date: 2026:12:21 16:24:00  | gps: {
+    Latitude = "-27.98765432109877";
+    LatitudeRef = S;
+    Longitude = "152.9987654321099";
+    LongitudeRef = E;
+} | iptc: -
+3_no_place.jpg decodes: true | exif date: 2026:12:21 16:24:00  | gps: - | iptc: -
+4_utc.jpg decodes: true | exif date: 2026:12:21 06:24:00  | gps: {
+    Latitude = "-27.4698";
+    LatitudeRef = S;
+    Longitude = "153.0251";
+    LongitudeRef = E;
+} | iptc: -
 0_base.jpg
 kMDItemContentCreationDate = (null)
 kMDItemLatitude            = (null)
 kMDItemLongitude           = (null)
 1_short.jpg
+kMDItemContentCreationDate = (null)
+kMDItemLatitude            = (null)
+kMDItemLongitude           = (null)
+2_long.jpg
+kMDItemContentCreationDate = (null)
+kMDItemLatitude            = (null)
+kMDItemLongitude           = (null)
+3_no_place.jpg
+kMDItemContentCreationDate = (null)
+kMDItemLatitude            = (null)
+kMDItemLongitude           = (null)
+4_utc.jpg
 kMDItemContentCreationDate = (null)
 kMDItemLatitude            = (null)
 kMDItemLongitude           = (null)
