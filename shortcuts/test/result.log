@@ -5,42 +5,21 @@ src /System/Library/CoreServices/DefaultDesktop.heic
 IOServiceMatchingfailed for: AppleM2ScalerParavirtDriver
 /System/Library/Wallpapers/.default/DefaultAerial.heic
   /Users/runner/work/_temp/t/base.jpg
-text length 399 front 4QJ6aHR0cDovL25zLmFkb2JlLmNvbS94YXAvMS4wLwA8 tail ICD/
-a_none.jpg decodes: true | exif date: -  | gps: - | iptc: -
-b_degmin.jpg decodes: true | exif date: 2026:12:21 16:24:00  | gps: {
-    Latitude = "27.47";
-    LatitudeRef = S;
-    Longitude = "153.02";
-    LongitudeRef = E;
-} | iptc: -
-c_zerodeg_min.jpg decodes: true | exif date: 2026:12:21 16:24:00  | gps: {
-    Latitude = "27.47";
-    LatitudeRef = S;
-    Longitude = "153.02";
-    LongitudeRef = E;
-} | iptc: -
-d_decimal_comma0.jpg decodes: true | exif date: 2026:12:21 16:24:00  | gps: {
-    Latitude = "27.47";
-    LatitudeRef = N;
-    Longitude = "153.02";
-    LongitudeRef = E;
-} | iptc: -
-e_negative_N.jpg decodes: true | exif date: 2026:12:21 16:24:00  | gps: {
-    Latitude = "-27.47";
-    LatitudeRef = S;
-    Longitude = "153.02";
-    LongitudeRef = E;
-} | iptc: -
-f_plain_decimal.jpg decodes: true | exif date: 2026:12:21 16:24:00  | gps: {
-    Latitude = "-27.47";
-    LatitudeRef = S;
-    Longitude = "153.02";
-    LongitudeRef = E;
-} | iptc: -
-g_no_place.jpg decodes: true | exif date: 2026:12:21 16:24:00  | gps: - | iptc: -
-h_no_offset.jpg decodes: true | exif date: 2026:12:21 16:24:00  | gps: {
-    Latitude = "27.47";
-    LatitudeRef = S;
-    Longitude = "153.02";
-    LongitudeRef = E;
-} | iptc: -
+Traceback (most recent call last):
+  File "/Users/runner/work/ec-userscripts/ec-userscripts/shortcuts/test/make.py", line 27, in <module>
+    open(f"{out}/{k}.jpg", "wb").write(base if c is None else run(*c))
+                                                              ~~~^^^^
+  File "/Users/runner/work/ec-userscripts/ec-userscripts/shortcuts/test/make.py", line 18, in run
+    assert pre <= CUT <= len(text), (pre, len(text))
+           ^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: (270, 370)
+0_base.jpg decodes: true | exif date: -  | gps: - | iptc: -
+/Users/runner/work/_temp/t/o/1_short.jpg UNREADABLE
+0_base.jpg
+kMDItemContentCreationDate = (null)
+kMDItemLatitude            = (null)
+kMDItemLongitude           = (null)
+1_short.jpg
+kMDItemContentCreationDate = (null)
+kMDItemLatitude            = (null)
+kMDItemLongitude           = (null)
