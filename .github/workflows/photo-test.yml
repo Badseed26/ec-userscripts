@@ -19,7 +19,7 @@ jobs:
             sips -s format jpeg -s formatOptions 70 -Z 1200 "$P" --out "$T/base.jpg"
             mkdir "$T/o"; python3 shortcuts/test/make.py "$T/base.jpg" "$T/o"
             swift shortcuts/test/read.swift "$T"/o/*.jpg
-            mdimport -t -d2 "$T/o/b_degmin.jpg" 2>&1 | grep -iE "Latitude|Longitude|ContentCreation|Exif" | head
+            for f in "$T"/o/*.jpg; do echo "$(basename $f)"; mdls -name kMDItemContentCreationDate -name kMDItemLatitude -name kMDItemLongitude "$f" 2>&1 | head -4; done
           } > shortcuts/test/result.log 2>&1 || true
       - run: |
           git config user.name "github-actions[bot]"

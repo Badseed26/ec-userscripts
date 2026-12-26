@@ -1,37 +1,31 @@
-# Test images for putting the date and place back on a JPEG with base64 text only,
-# the same way a Shortcut would do it. Made up picture and made up place.
-import base64, re, struct, sys, os
+# Runs the exact steps the Shortcut uses to put the date and place back on a marked up photo.
+# Made up picture and made up places.
+import base64, re, struct, sys
 base = open(sys.argv[1], "rb").read(); out = sys.argv[2]
-N = 600
+CUT = 380
+OPEN = ('x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        '<rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:DateTimeOriginal="{d}" '
+        'exif:GPSLatitude="{la}" exif:GPSLongitude="{lo}" x:pad="' + "x" * 100)
+CLOSE = '"/></rdf:RDF></x:xmpmeta>'
+T = CUT + len(CLOSE); assert T % 3 == 0, T
 HEAD = b"http://ns.adobe.com/xap/1.0/\x00"
-def inject(jpg, text):
-    # text starts after the first "<", which sits in the fixed front part so everything lines up in 3s
-    t = (text + " " * N)[:N]; assert t.isascii()
-    seglen = 2 + len(HEAD) + 1 + N + 2
-    front = base64.b64encode(b"\xe1" + struct.pack(">H", seglen) + HEAD + b"<").decode()
-    tail = base64.b64encode(b"  \xff").decode()
-    assert "=" not in front + tail
-    b = base64.b64encode(jpg).decode()
-    new = re.sub(r"^/9j/", "/9j/" + front + base64.b64encode(t.encode()).decode() + tail, b)
-    return base64.b64decode(new), front, tail
-def xmp(date, lat, lon):
-    return ('x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
-            '<rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" '
-            f'photoshop:DateCreated="{date}" exif:DateTimeOriginal="{date}" exif:GPSLatitude="{lat}" exif:GPSLongitude="{lon}"/>'
-            '</rdf:RDF></x:xmpmeta>')
+FRONT = base64.b64encode(b"\xe1" + struct.pack(">H", 2 + len(HEAD) + 1 + T + 2) + HEAD + b"<").decode()
+TAIL = base64.b64encode(b"  \xff").decode()
+assert "=" not in FRONT + TAIL
+def run(d, la, lo):
+    text = OPEN.format(d=d, la=la, lo=lo)
+    pre = text.index('x:pad="') + 7
+    assert pre <= CUT <= len(text), (pre, len(text))
+    cut = re.match(r"^.{%d}" % CUT, text).group(0) + CLOSE
+    enc = base64.b64encode(cut.encode()).decode()
+    img = base64.b64encode(base).decode()
+    return base64.b64decode(re.sub(r"^/9j/", "/9j/" + FRONT + enc + TAIL, img))
 D = "2026-12-21T16:24:00+10:00"
-cases = {
- "a_none": None,
- "b_degmin": (D, "27,28.2000S", "153,1.2000E"),
- "c_zerodeg_min": (D, "0,1648.2S", "0,9181.2E"),
- "d_decimal_comma0": (D, "27.47,0S", "153.02,0E"),
- "e_negative_N": (D, "-27.47,0N", "153.02,0E"),
- "f_plain_decimal": (D, "-27.4700", "153.0200"),
- "g_no_place": (D, "", ""),
- "h_no_offset": ("2026-12-21T16:24:00", "27,28.2000S", "153,1.2000E"),
-}
+cases = {"0_base": None, "1_short": (D, "-27.47", "153.02"), "2_long": (D, "-27.987654321098765", "152.99876543210987"),
+         "3_no_place": (D, "", ""), "4_utc": ("2026-12-21T06:24:00Z", "-27.4698", "153.0251")}
 for k, c in cases.items():
-    if c is None: open(f"{out}/{k}.jpg", "wb").write(base); continue
-    x = xmp(*c); assert len(x) <= N, len(x)
-    d, f, t = inject(base, x); open(f"{out}/{k}.jpg", "wb").write(d)
-print("text length", len(xmp(*cases["b_degmin"])), "front", f, "tail", t)
+    open(f"{out}/{k}.jpg", "wb").write(base if c is None else run(*c))
+print("FRONT", FRONT); print("TAIL", TAIL)
+i = 2; segs = []
+while base[i+1] != 0xDA: segs.append(hex(base[i+1])); i += 2 + int.from_bytes(base[i+2:i+4], "big")
+print("base segments", segs)
